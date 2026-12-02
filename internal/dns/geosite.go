@@ -20,19 +20,20 @@ import (
 
 	"github.com/khotiburrahman/sshproxies/internal/config"
 	"github.com/khotiburrahman/sshproxies/internal/logger"
+	"github.com/khotiburrahman/sshproxies/internal/netutil"
 	"github.com/khotiburrahman/sshproxies/internal/sshclient"
 )
 
 type GeositeInfo struct {
-	Enabled         bool     `json:"enabled"`
-	Loaded          bool     `json:"loaded"`
-	Updating        bool     `json:"updating"`
-	RuleCount       int      `json:"rule_count"`
-	Categories      []string `json:"categories"`
-	ActiveCategory  string   `json:"active_category"`
-	LastUpdated     string   `json:"last_updated"`
-	FileSizeKB      int64    `json:"file_size_kb"`
-	LastError       string   `json:"last_error"`
+	Enabled        bool     `json:"enabled"`
+	Loaded         bool     `json:"loaded"`
+	Updating       bool     `json:"updating"`
+	RuleCount      int      `json:"rule_count"`
+	Categories     []string `json:"categories"`
+	ActiveCategory string   `json:"active_category"`
+	LastUpdated    string   `json:"last_updated"`
+	FileSizeKB     int64    `json:"file_size_kb"`
+	LastError      string   `json:"last_error"`
 }
 
 type GeositeManager struct {
@@ -181,7 +182,10 @@ func (g *GeositeManager) UpdateFromURL() {
 
 	logger.Log("[GEOSITE] Mengunduh geosite.dat dari %s ...", cfg.GeositeURL)
 
-	directDialer := &net.Dialer{Timeout: 15 * time.Second}
+	directDialer := &net.Dialer{
+		Timeout: 15 * time.Second,
+		Control: netutil.SetSocketMark,
+	}
 	client := &http.Client{
 		Timeout: 45 * time.Second,
 		Transport: &http.Transport{
