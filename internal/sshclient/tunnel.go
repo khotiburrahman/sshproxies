@@ -33,6 +33,8 @@ type Manager struct {
 	cfgMgr *config.Manager
 	fwMgr  *firewall.Manager
 
+	OnDisconnect func()
+
 	mu          sync.RWMutex
 	client      *ssh.Client
 	rawConn     net.Conn
@@ -179,6 +181,10 @@ func (m *Manager) connectionLoop(ctx context.Context) {
 
 		err = m.monitorSession(ctx, client, time.Duration(cfg.KeepaliveSec)*time.Second, initialIPs)
 		m.closeSession()
+		m.fwMgr.Clear(cfg)
+		if m.OnDisconnect != nil {
+			m.OnDisconnect()
+		}
 
 		if ctx.Err() != nil {
 			return
@@ -187,10 +193,11 @@ func (m *Manager) connectionLoop(ctx context.Context) {
 		logger.Log("[SSH] Koneksi terputus: %v", err)
 		m.mu.Lock()
 		m.state = "Disconnected"
+		m.serverIP = ""
+		m.proxyIP = ""
 		m.mu.Unlock()
 
 		if !cfg.AutoReconnect {
-			m.fwMgr.Clear(cfg)
 			return
 		}
 
