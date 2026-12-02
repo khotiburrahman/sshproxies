@@ -6,6 +6,16 @@
   "secondary_dns": "https://94.140.15.15/dns-query",
   "dns_cache": true,
   "doh_insecure": false,
+  "domain_whitelist": [
+    "whatsapp.net",
+    "whatsapp.com"
+  ],
+  "domain_blacklist": [
+    "doubleclick.net",
+    "googlesyndication.com",
+    "googleadservices.com"
+  ],
+  "ip_rules": [],
   "lan_interface": "br-lan",
   "bypass_ips": [],
   "iptables_script": "/etc/sshproxies/iptables.sh",
