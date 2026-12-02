@@ -43,6 +43,10 @@ func main() {
 		logger.Log("[ERROR] DNS Forwarder gagal start (ganti port di UI): %v", err)
 	}
 
+	tunnelMgr.OnDisconnect = func() {
+		dnsSrv.ResetConnections()
+	}
+
 	webSrv := webui.NewServer(cfgMgr, tunnelMgr, redirSrv, dnsSrv, limMgr, fwMgr)
 	go func() {
 		if err := webSrv.Start(); err != nil {
