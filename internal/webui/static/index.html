@@ -3,76 +3,492 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>sshproxies - OpenWrt</title>
+<title>sshproxies — OpenWrt Tunnel Manager</title>
 <style>
   :root {
-    --bg: #0f172a; --card: #1e293b; --border: #334155;
-    --text: #f8fafc; --muted: #94a3b8; --primary: #3b82f6;
-    --success: #10b981; --danger: #ef4444; --warn: #f59e0b;
+    --bg: #0b1120;
+    --surface: #111827;
+    --card: #162033;
+    --card-alt: #1c2841;
+    --border: #26344d;
+    --text: #f1f5f9;
+    --muted: #94a3b8;
+    --primary: #3b82f6;
+    --primary-hover: #2563eb;
+    --success: #10b981;
+    --danger: #ef4444;
+    --warn: #f59e0b;
+    --radius: 12px;
   }
-  * { box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif; }
-  body { margin: 0; background: var(--bg); color: var(--text); padding: 14px; }
-  .container { max-width: 860px; margin: 0 auto; }
-  .header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 14px; }
-  .header h1 { margin: 0; font-size: 1.25rem; }
-  .badge { padding: 4px 10px; border-radius: 99px; font-size: 0.8rem; font-weight: 600; background: #334155; }
-  .badge.Connected { background: rgba(16,185,129,.2); color: var(--success); }
-  .badge.Connecting { background: rgba(245,158,11,.2); color: var(--warn); }
-  .badge.Disconnected { background: rgba(239,68,68,.2); color: var(--danger); }
-  .tabs { display: flex; gap: 6px; margin-bottom: 14px; border-bottom: 1px solid var(--border); padding-bottom: 8px; flex-wrap: wrap; }
-  .tab { background: var(--card); border: 1px solid var(--border); color: var(--muted); padding: 8px 12px; border-radius: 8px; cursor: pointer; font-weight: 600; font-size: 0.85rem; }
-  .tab.active { background: var(--primary); color: #fff; border-color: var(--primary); }
-  .card { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 14px; margin-bottom: 14px; }
-  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 10px; }
-  .stat { background: var(--bg); padding: 10px; border-radius: 8px; border: 1px solid var(--border); }
-  .stat small { color: var(--muted); display: block; font-size: 0.75rem; }
-  .stat strong { font-size: 1rem; }
-  .btn-group { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 12px; }
-  button { border: none; padding: 8px 14px; border-radius: 8px; font-weight: 600; cursor: pointer; color: #fff; font-size: 0.85rem; }
+
+  * {
+    box-sizing: border-box;
+    font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  }
+
+  body {
+    margin: 0;
+    background: radial-gradient(circle at top right, #13203b 0%, var(--bg) 55%);
+    color: var(--text);
+    min-height: 100vh;
+    padding: 16px 14px 40px;
+  }
+
+  .container {
+    max-width: 920px;
+    margin: 0 auto;
+  }
+
+  /* Header */
+  .header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 14px 18px;
+    margin-bottom: 14px;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.25);
+  }
+
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+
+  .brand-logo {
+    width: 34px;
+    height: 34px;
+    border-radius: 9px;
+    background: linear-gradient(135deg, #3b82f6, #06b6d4);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-weight: 800;
+    color: #fff;
+    font-size: 1rem;
+    box-shadow: 0 4px 12px rgba(59, 130, 246, 0.35);
+  }
+
+  .brand h1 {
+    margin: 0;
+    font-size: 1.15rem;
+    letter-spacing: -0.01em;
+  }
+
+  .brand span {
+    display: block;
+    font-size: 0.74rem;
+    color: var(--muted);
+  }
+
+  /* Status Pill */
+  .badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    padding: 5px 12px;
+    border-radius: 99px;
+    font-size: 0.78rem;
+    font-weight: 700;
+    background: #1e293b;
+    border: 1px solid var(--border);
+    text-transform: uppercase;
+    letter-spacing: 0.03em;
+  }
+
+  .badge .dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: currentColor;
+  }
+
+  .badge.Connected {
+    background: rgba(16, 185, 129, 0.14);
+    color: var(--success);
+    border-color: rgba(16, 185, 129, 0.35);
+  }
+
+  .badge.Connected .dot {
+    box-shadow: 0 0 8px var(--success);
+  }
+
+  .badge.Connecting {
+    background: rgba(245, 158, 11, 0.14);
+    color: var(--warn);
+    border-color: rgba(245, 158, 11, 0.35);
+  }
+
+  .badge.Disconnected {
+    background: rgba(239, 68, 68, 0.14);
+    color: var(--danger);
+    border-color: rgba(239, 68, 68, 0.35);
+  }
+
+  /* Navigation Tabs */
+  .tabs {
+    display: flex;
+    gap: 6px;
+    margin-bottom: 14px;
+    overflow-x: auto;
+    padding-bottom: 4px;
+    scrollbar-width: none;
+  }
+
+  .tabs::-webkit-scrollbar {
+    display: none;
+  }
+
+  .tab {
+    background: var(--card);
+    border: 1px solid var(--border);
+    color: var(--muted);
+    padding: 9px 14px;
+    border-radius: 10px;
+    cursor: pointer;
+    font-weight: 600;
+    font-size: 0.83rem;
+    white-space: nowrap;
+    transition: all 0.18s ease;
+  }
+
+  .tab:hover {
+    color: var(--text);
+    border-color: #3b4f73;
+  }
+
+  .tab.active {
+    background: linear-gradient(135deg, #3b82f6, #2563eb);
+    color: #fff;
+    border-color: transparent;
+    box-shadow: 0 4px 14px rgba(37, 99, 235, 0.35);
+  }
+
+  /* Cards & Layout */
+  .card {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 16px;
+    margin-bottom: 14px;
+    box-shadow: 0 6px 20px rgba(0, 0, 0, 0.2);
+  }
+
+  .card-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 10px;
+    margin-bottom: 10px;
+    flex-wrap: wrap;
+  }
+
+  .card-title {
+    margin: 0;
+    font-size: 0.96rem;
+    font-weight: 700;
+    color: var(--text);
+  }
+
+  .card-sub {
+    margin: 2px 0 12px;
+    font-size: 0.8rem;
+    color: var(--muted);
+    line-height: 1.45;
+  }
+
+  .grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(185px, 1fr));
+    gap: 10px;
+  }
+
+  .stat {
+    background: var(--surface);
+    padding: 12px 14px;
+    border-radius: 10px;
+    border: 1px solid var(--border);
+  }
+
+  .stat small {
+    color: var(--muted);
+    display: block;
+    font-size: 0.74rem;
+    margin-bottom: 4px;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+  }
+
+  .stat strong {
+    font-size: 1rem;
+    font-weight: 700;
+    color: #f8fafc;
+  }
+
+  /* Controls & Inputs */
+  .btn-group {
+    display: flex;
+    gap: 8px;
+    flex-wrap: wrap;
+    margin-top: 14px;
+  }
+
+  button {
+    border: none;
+    padding: 9px 15px;
+    border-radius: 9px;
+    font-weight: 600;
+    cursor: pointer;
+    color: #fff;
+    font-size: 0.83rem;
+    transition: transform 0.1s ease, opacity 0.15s ease, background 0.15s ease;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+  }
+
+  button:active {
+    transform: scale(0.98);
+  }
+
+  .btn-sm {
+    padding: 5px 10px;
+    font-size: 0.76rem;
+    border-radius: 7px;
+  }
+
   .btn-start { background: var(--success); }
+  .btn-start:hover { background: #059669; }
   .btn-stop { background: var(--danger); }
-  .btn-restart { background: var(--warn); color: #000; }
+  .btn-stop:hover { background: #dc2626; }
+  .btn-restart { background: var(--warn); color: #0f172a; }
+  .btn-restart:hover { background: #d97706; }
   .btn-primary { background: var(--primary); }
-  .btn-secondary { background: #475569; }
-  label { display: block; font-size: 0.82rem; color: var(--muted); margin: 10px 0 4px; }
-  input, select, textarea { width: 100%; padding: 9px; border-radius: 7px; border: 1px solid var(--border); background: var(--bg); color: var(--text); font-size: 0.9rem; }
-  textarea { font-family: monospace; min-height: 95px; resize: vertical; }
-  .row { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
-  .log-box { background: #090d16; border: 1px solid var(--border); border-radius: 8px; padding: 10px; height: 290px; overflow-y: auto; font-family: monospace; font-size: 0.78rem; line-height: 1.45; white-space: pre-wrap; color: #cbd5e1; }
-  .hidden { display: none; }
-  .check-row { display: flex; align-items: center; gap: 8px; margin-top: 10px; }
-  .check-row input { width: auto; }
-  table { width: 100%; border-collapse: collapse; font-size: 0.82rem; margin-top: 8px; }
-  th, td { text-align: left; padding: 8px 6px; border-bottom: 1px solid var(--border); }
-  th { color: var(--muted); font-weight: 600; }
-  .tbl-input { padding: 5px 7px; font-size: 0.82rem; }
-  .info-banner { background: var(--bg); border: 1px solid var(--border); border-radius: 8px; padding: 10px; font-size: 0.82rem; margin-top: 10px; line-height: 1.5; }
+  .btn-primary:hover { background: var(--primary-hover); }
+  .btn-secondary { background: #334155; color: #e2e8f0; }
+  .btn-secondary:hover { background: #475569; }
+
+  label {
+    display: block;
+    font-size: 0.8rem;
+    font-weight: 600;
+    color: var(--muted);
+    margin: 10px 0 5px;
+  }
+
+  input, select, textarea {
+    width: 100%;
+    padding: 9px 11px;
+    border-radius: 8px;
+    border: 1px solid var(--border);
+    background: var(--surface);
+    color: var(--text);
+    font-size: 0.88rem;
+    outline: none;
+    transition: border-color 0.15s ease;
+  }
+
+  input:focus, select:focus, textarea:focus {
+    border-color: var(--primary);
+  }
+
+  input:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+  }
+
+  textarea {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    min-height: 95px;
+    resize: vertical;
+  }
+
+  .row {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 12px;
+  }
+
+  .row-3 {
+    display: grid;
+    grid-template-columns: 1.2fr 1.2fr 1fr;
+    gap: 10px;
+  }
+
+  @media (max-width: 620px) {
+    .row, .row-3 {
+      grid-template-columns: 1fr;
+    }
+  }
+
+  .check-row {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    margin-top: 12px;
+    padding: 8px 10px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+  }
+
+  .check-row input[type="checkbox"] {
+    width: 16px;
+    height: 16px;
+    accent-color: var(--primary);
+    cursor: pointer;
+  }
+
+  .check-row label {
+    margin: 0;
+    color: var(--text);
+    cursor: pointer;
+    font-weight: 500;
+  }
+
+  .check-row.danger-box {
+    border-color: rgba(239, 68, 68, 0.35);
+    background: rgba(239, 68, 68, 0.08);
+  }
+
+  /* Log Viewer */
+  .log-box {
+    background: #070b14;
+    border: 1px solid var(--border);
+    border-radius: 9px;
+    padding: 11px;
+    height: 290px;
+    overflow-y: auto;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 0.77rem;
+    line-height: 1.5;
+    white-space: pre-wrap;
+    color: #cbd5e1;
+  }
+
+  /* Tables */
+  .table-wrap {
+    overflow-x: auto;
+    border: 1px solid var(--border);
+    border-radius: 9px;
+    background: var(--surface);
+  }
+
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 0.82rem;
+  }
+
+  th, td {
+    text-align: left;
+    padding: 10px 11px;
+    border-bottom: 1px solid var(--border);
+    white-space: nowrap;
+  }
+
+  tr:last-child td {
+    border-bottom: none;
+  }
+
+  th {
+    background: rgba(30, 41, 59, 0.65);
+    color: var(--muted);
+    font-weight: 700;
+    font-size: 0.75rem;
+    text-transform: uppercase;
+    letter-spacing: 0.03em;
+  }
+
+  .pill {
+    display: inline-block;
+    padding: 3px 8px;
+    border-radius: 99px;
+    font-size: 0.72rem;
+    font-weight: 700;
+  }
+
+  .pill-ok { background: rgba(16, 185, 129, 0.16); color: var(--success); }
+  .pill-warn { background: rgba(245, 158, 11, 0.16); color: var(--warn); }
+  .pill-block { background: rgba(239, 68, 68, 0.18); color: var(--danger); }
+
+  .info-banner {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 9px;
+    padding: 11px 13px;
+    font-size: 0.81rem;
+    margin-top: 12px;
+    line-height: 1.55;
+  }
+
+  .hint {
+    font-size: 0.74rem;
+    color: var(--muted);
+    margin-top: 4px;
+  }
+
+  .hidden { display: none !important; }
+
+  /* Toast Notification */
+  .toast {
+    position: fixed;
+    bottom: 18px;
+    right: 18px;
+    background: #1e293b;
+    color: #fff;
+    border: 1px solid #3b82f6;
+    border-left: 4px solid #3b82f6;
+    padding: 11px 16px;
+    border-radius: 10px;
+    font-size: 0.83rem;
+    font-weight: 600;
+    box-shadow: 0 10px 28px rgba(0, 0, 0, 0.45);
+    z-index: 9999;
+    opacity: 0;
+    transform: translateY(12px);
+    pointer-events: none;
+    transition: all 0.22s ease;
+  }
+
+  .toast.show {
+    opacity: 1;
+    transform: translateY(0);
+  }
 </style>
 </head>
 <body>
 <div class="container">
   <div class="header">
-    <h1>sshproxies <small style="color:var(--muted);font-size:.8rem">OpenWrt</small></h1>
-    <span id="statusBadge" class="badge Disconnected">Disconnected</span>
+    <div class="brand">
+      <div class="brand-logo">SP</div>
+      <div>
+        <h1>sshproxies</h1>
+        <span>OpenWrt Transparent Tunnel &amp; Bandwidth Control</span>
+      </div>
+    </div>
+    <span id="statusBadge" class="badge Disconnected"><span class="dot"></span><span id="statusText">Disconnected</span></span>
   </div>
 
   <div class="tabs">
-    <button class="tab active" onclick="showTab('dash', this)">Dashboard & Log</button>
-    <button class="tab" onclick="showTab('profiles', this)">Profil SSH & Payload</button>
-    <button class="tab" onclick="showTab('clients', this)">Kontrol IP (Limit & Block)</button>
-    <button class="tab" onclick="showTab('domains', this)">AdBlock & Filter Domain</button>
-    <button class="tab" onclick="showTab('network', this)">Jaringan & DNS</button>
+    <button class="tab active" onclick="showTab('dash', this)">Dashboard &amp; Log</button>
+    <button class="tab" onclick="showTab('profiles', this)">Profil SSH &amp; Payload</button>
+    <button class="tab" onclick="showTab('clients', this)">Kontrol IP (Limit &amp; Block)</button>
+    <button class="tab" onclick="showTab('domains', this)">AdBlock &amp; Filter Domain</button>
+    <button class="tab" onclick="showTab('network', this)">Jaringan &amp; DNS</button>
   </div>
 
   <!-- TAB 1: DASHBOARD -->
   <div id="tab-dash">
     <div class="card">
-      <label style="margin-top:0">Profil Aktif</label>
-      <div style="display:flex; gap:8px;">
-        <select id="activeProfileSelect" onchange="switchActiveProfile()"></select>
-      </div>
+      <label style="margin-top:0">Profil Tunnel Aktif</label>
+      <select id="activeProfileSelect" onchange="switchActiveProfile()"></select>
       <div class="btn-group">
-        <button class="btn-start" onclick="control('start')">Start</button>
+        <button class="btn-start" onclick="control('start')">Start Tunnel</button>
         <button class="btn-stop" onclick="control('stop')">Stop</button>
         <button class="btn-restart" onclick="control('restart')">Restart</button>
       </div>
@@ -80,15 +496,15 @@
 
     <div class="card grid">
       <div class="stat"><small>Server IP</small><strong id="stServerIP">-</strong></div>
-      <div class="stat"><small>Proxy IP</small><strong id="stProxyIP">-</strong></div>
-      <div class="stat"><small>Uptime</small><strong id="stUptime">00:00:00</strong></div>
-      <div class="stat"><small>Download / Upload</small><strong id="stTraffic">0 B / 0 B</strong></div>
+      <div class="stat"><small>Remote Proxy</small><strong id="stProxyIP">-</strong></div>
+      <div class="stat"><small>Uptime Tunnel</small><strong id="stUptime">00:00:00</strong></div>
+      <div class="stat"><small>Total DL / UL</small><strong id="stTraffic">0 B / 0 B</strong></div>
     </div>
 
     <div class="card">
-      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
-        <strong style="font-size:.9rem">Live Connection & Diagnostic Log</strong>
-        <button class="btn-secondary" style="padding:4px 10px;font-size:.75rem" onclick="document.getElementById('logBox').textContent=''">Clear</button>
+      <div class="card-header">
+        <h3 class="card-title">Live Connection &amp; Diagnostic Log</h3>
+        <button class="btn-secondary btn-sm" onclick="document.getElementById('logBox').textContent=''">Clear Log</button>
       </div>
       <div id="logBox" class="log-box"></div>
     </div>
@@ -132,56 +548,97 @@
 
       <div class="check-row">
         <input id="pNoDelay" type="checkbox">
-        <label style="margin:0">Aktifkan TCP_NODELAY (Disable TCP Delay)</label>
+        <label for="pNoDelay">Aktifkan TCP_NODELAY (Disable TCP Delay)</label>
       </div>
 
       <div class="btn-group">
-        <button class="btn-primary" onclick="saveProfileForm()">Simpan Profil & Config</button>
+        <button class="btn-primary" onclick="saveProfileForm()">Simpan Profil &amp; Config</button>
       </div>
     </div>
   </div>
 
   <!-- TAB 3: KONTROL IP REAL-TIME -->
   <div id="tab-clients" class="hidden">
-    <div class="card">
-      <strong style="font-size:.95rem">Aturan Limit & Block IP Internal (Real-Time Go Engine)</strong>
-      <p style="font-size:.78rem;color:var(--muted);margin:4px 0 10px">
-        Isi kecepatan dalam <b>KB/s</b> (<code>0</code> = Unlimited, misal <code>256</code> = ~2 Mbps). Perubahan langsung berlaku saat disimpan tanpa memutus tunnel.
+    <!-- FORM EDITOR ATURAN IP (OTOMATIS KOSONG SETELAH DISIMPAN) -->
+    <div class="card" id="ipEditorCard">
+      <div class="card-header">
+        <h3 class="card-title" id="ipEditorTitle">Tambah / Atur Limit &amp; Block IP Internal</h3>
+        <button id="btnCancelEdit" class="btn-secondary btn-sm hidden" onclick="resetIPRuleForm()">Batal Edit</button>
+      </div>
+      <p class="card-sub">
+        Limit berlaku ketat <b>per IP perangkat</b> (gabungan seluruh koneksi). Isi <code>0</code> untuk Unlimited, atau centang <b>Blokir Total</b> untuk memutus akses internet IP tersebut sepenuhnya.
       </p>
 
-      <div style="overflow-x:auto">
+      <input type="hidden" id="ruleEditIndex" value="-1">
+
+      <div class="row">
+        <div>
+          <label>Alamat IP Perangkat Internal</label>
+          <input id="ruleIP" type="text" placeholder="contoh: 192.168.1.15">
+        </div>
+        <div>
+          <label>Label / Nama Perangkat (Opsional)</label>
+          <input id="ruleName" type="text" placeholder="contoh: HP Tamu / TV">
+        </div>
+      </div>
+
+      <div class="row">
+        <div>
+          <label>Limit Download (KB/s)</label>
+          <input id="ruleDL" type="number" min="0" value="0" oninput="updateSpeedHint()">
+          <div class="hint" id="hintDL">0 = Unlimited</div>
+        </div>
+        <div>
+          <label>Limit Upload (KB/s)</label>
+          <input id="ruleUL" type="number" min="0" value="0" oninput="updateSpeedHint()">
+          <div class="hint" id="hintUL">0 = Unlimited</div>
+        </div>
+      </div>
+
+      <div class="check-row danger-box">
+        <input id="ruleBlocked" type="checkbox" onchange="toggleBlockInputs()">
+        <label for="ruleBlocked">Blokir Total Akses Internet IP Ini (Block TCP, UDP/QUIC &amp; DNS)</label>
+      </div>
+
+      <div class="btn-group">
+        <button class="btn-primary" onclick="saveIPRuleForm()">Simpan &amp; Terapkan Real-Time</button>
+        <button class="btn-secondary" onclick="resetIPRuleForm()">Kosongkan Form</button>
+      </div>
+    </div>
+
+    <!-- DAFTAR ATURAN TERSIMPAN -->
+    <div class="card">
+      <div class="card-header">
+        <h3 class="card-title">Daftar Aturan Limit &amp; Block IP Aktif</h3>
+      </div>
+      <div class="table-wrap">
         <table>
           <thead>
             <tr>
               <th>IP Perangkat</th>
               <th>Label</th>
-              <th>DL (KB/s)</th>
-              <th>UL (KB/s)</th>
-              <th>Block</th>
+              <th>Status</th>
+              <th>Limit DL / UL</th>
               <th>Aksi</th>
             </tr>
           </thead>
           <tbody id="ipRulesBody"></tbody>
         </table>
       </div>
-
-      <div class="btn-group">
-        <button class="btn-secondary" onclick="addIPRuleRow()">+ Tambah IP Manual</button>
-        <button class="btn-primary" onclick="saveIPRules()">Simpan & Terapkan Real-Time</button>
-      </div>
     </div>
 
+    <!-- PERANGKAT TERDETEKSI AKTIF -->
     <div class="card">
-      <div style="display:flex;justify-content:space-between;align-items:center;">
-        <strong style="font-size:.9rem">Perangkat Terdeteksi Aktif</strong>
-        <button class="btn-secondary" style="padding:4px 10px;font-size:.75rem" onclick="fetchClients()">Refresh</button>
+      <div class="card-header">
+        <h3 class="card-title">Perangkat Terdeteksi Aktif</h3>
+        <button class="btn-secondary btn-sm" onclick="fetchClients()">Refresh</button>
       </div>
-      <div style="overflow-x:auto">
+      <div class="table-wrap">
         <table>
           <thead>
             <tr>
-              <th>IP</th>
-              <th>Koneksi Aktif</th>
+              <th>IP Perangkat</th>
+              <th>Koneksi</th>
               <th>Total DL / UL</th>
               <th>Status</th>
               <th>Pintasan</th>
@@ -196,10 +653,10 @@
   <!-- TAB 4: ADBLOCK GEOSITE & FILTER DOMAIN -->
   <div id="tab-domains" class="hidden">
     <div class="card">
-      <strong style="font-size:.95rem">Geosite AdBlock Database (<code>geosite.dat</code>)</strong>
+      <h3 class="card-title">Geosite AdBlock Database (<code>geosite.dat</code>)</h3>
       <div class="check-row">
         <input id="cGeositeEnabled" type="checkbox">
-        <label style="margin:0">Aktifkan Pemblokiran Iklan Geosite</label>
+        <label for="cGeositeEnabled">Aktifkan Pemblokiran Iklan Geosite</label>
       </div>
 
       <label>URL File <code>geosite.dat</code></label>
@@ -219,14 +676,14 @@
       <div id="geositeStatusBox" class="info-banner">Memuat status Geosite...</div>
 
       <div class="btn-group">
-        <button class="btn-primary" onclick="saveDomainFilter()">Simpan Pengaturan Geosite & Filter</button>
+        <button class="btn-primary" onclick="saveDomainFilter()">Simpan Pengaturan Geosite &amp; Filter</button>
         <button class="btn-start" onclick="updateGeositeNow()">Update Geosite Sekarang</button>
       </div>
     </div>
 
     <div class="card">
-      <strong style="font-size:.95rem">Whitelist & Blacklist Domain Manual</strong>
-      <p style="font-size:.78rem;color:var(--muted);margin:4px 0 10px">
+      <h3 class="card-title">Whitelist &amp; Blacklist Domain Manual</h3>
+      <p class="card-sub">
         Satu domain per baris (mencakup seluruh subdomain). <b>Whitelist</b> selalu menang di atas Blacklist dan Geosite.
       </p>
 
@@ -277,16 +734,20 @@
       <input id="cIptablesScript" type="text">
 
       <div class="check-row">
-        <input id="cDNSCache" type="checkbox">
-        <label style="margin:0">Aktifkan RAM DNS Cache</label>
-      </div>
-      <div class="check-row">
-        <input id="cDoHInsecure" type="checkbox">
-        <label style="margin:0">Skip Verifikasi Sertifikat TLS DoH</label>
+        <input id="cAutoStart" type="checkbox">
+        <label for="cAutoStart">Auto-Start Tunnel Otomatis Saat Router / Layanan Menyala</label>
       </div>
       <div class="check-row">
         <input id="cAutoReconn" type="checkbox">
-        <label style="margin:0">Aktifkan Auto-Reconnect</label>
+        <label for="cAutoReconn">Aktifkan Auto-Reconnect Saat Koneksi Terputus</label>
+      </div>
+      <div class="check-row">
+        <input id="cDNSCache" type="checkbox">
+        <label for="cDNSCache">Aktifkan RAM DNS Cache</label>
+      </div>
+      <div class="check-row">
+        <input id="cDoHInsecure" type="checkbox">
+        <label for="cDoHInsecure">Skip Verifikasi Sertifikat TLS DoH</label>
       </div>
 
       <div class="btn-group">
@@ -296,11 +757,26 @@
   </div>
 </div>
 
+<div id="toast" class="toast"></div>
+
 <script>
 let cfg = null;
+let toastTimer = null;
+
+function showToast(msg, isError = false) {
+  const el = document.getElementById('toast');
+  el.textContent = msg;
+  el.style.borderColor = isError ? '#ef4444' : '#3b82f6';
+  el.style.borderLeftColor = isError ? '#ef4444' : '#10b981';
+  el.classList.add('show');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.classList.remove('show'), 2800);
+}
 
 function showTab(name, el) {
-  ['dash', 'profiles', 'clients', 'domains', 'network'].forEach(t => document.getElementById('tab-' + t).classList.add('hidden'));
+  ['dash', 'profiles', 'clients', 'domains', 'network'].forEach(t => {
+    document.getElementById('tab-' + t).classList.add('hidden');
+  });
   document.getElementById('tab-' + name).classList.remove('hidden');
   document.querySelectorAll('.tab').forEach(b => b.classList.remove('active'));
   el.classList.add('active');
@@ -322,15 +798,31 @@ function fmtUptime(s) {
   return `${h}:${m}:${sec}`;
 }
 
+function fmtSpeed(kbps) {
+  if (!kbps || kbps <= 0) return 'Unlimited';
+  const mbps = (kbps * 8 / 1000).toFixed(1);
+  return `${kbps} KB/s (~${mbps} Mbps)`;
+}
+
+function escHtml(str) {
+  return String(str || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
 async function fetchConfig() {
   const res = await fetch('/api/config');
   cfg = await res.json();
+  if (!cfg.ip_rules) cfg.ip_rules = [];
   renderProfiles();
   renderIPRules();
   renderDomainFilter();
   renderNetwork();
 }
 
+/* --- PROFILES --- */
 function renderProfiles() {
   const actSel = document.getElementById('activeProfileSelect');
   const editSel = document.getElementById('editProfileSelect');
@@ -374,12 +866,13 @@ function newProfile() {
 }
 
 async function deleteProfile() {
-  if (cfg.profiles.length <= 1) return alert('Minimal harus ada 1 profil.');
+  if (cfg.profiles.length <= 1) return showToast('Minimal harus ada 1 profil.', true);
   const id = document.getElementById('editProfileSelect').value;
   cfg.profiles = cfg.profiles.filter(p => p.id !== id);
   if (cfg.active_profile === id) cfg.active_profile = cfg.profiles[0].id;
   await pushConfig();
   renderProfiles();
+  showToast('Profil dihapus.');
 }
 
 async function saveProfileForm() {
@@ -401,67 +894,163 @@ async function saveProfileForm() {
   };
   await pushConfig();
   renderProfiles();
-  alert('Profil tersimpan!');
+  showToast('Profil SSH berhasil disimpan!');
 }
 
 async function switchActiveProfile() {
   cfg.active_profile = document.getElementById('activeProfileSelect').value;
   await pushConfig();
+  showToast('Profil aktif diganti.');
 }
 
-/* --- IP RULES & CLIENTS --- */
+/* --- IP RULES & CLIENTS (FORM RESET OTOMATIS) --- */
+function updateSpeedHint() {
+  const dl = parseInt(document.getElementById('ruleDL').value) || 0;
+  const ul = parseInt(document.getElementById('ruleUL').value) || 0;
+  document.getElementById('hintDL').textContent = dl > 0 ? `≈ ${(dl * 8 / 1000).toFixed(2)} Mbps (Total per IP)` : '0 = Unlimited';
+  document.getElementById('hintUL').textContent = ul > 0 ? `≈ ${(ul * 8 / 1000).toFixed(2)} Mbps (Total per IP)` : '0 = Unlimited';
+}
+
+function toggleBlockInputs() {
+  const blocked = document.getElementById('ruleBlocked').checked;
+  document.getElementById('ruleDL').disabled = blocked;
+  document.getElementById('ruleUL').disabled = blocked;
+}
+
+function resetIPRuleForm() {
+  document.getElementById('ruleEditIndex').value = '-1';
+  document.getElementById('ruleIP').value = '';
+  document.getElementById('ruleName').value = '';
+  document.getElementById('ruleDL').value = 0;
+  document.getElementById('ruleUL').value = 0;
+  document.getElementById('ruleBlocked').checked = false;
+  document.getElementById('ipEditorTitle').textContent = 'Tambah / Atur Limit & Block IP Internal';
+  document.getElementById('btnCancelEdit').classList.add('hidden');
+  toggleBlockInputs();
+  updateSpeedHint();
+}
+
+function quickAddIP(ip) {
+  const existingIdx = (cfg.ip_rules || []).findIndex(r => r.ip === ip);
+  if (existingIdx >= 0) {
+    editIPRule(existingIdx);
+  } else {
+    document.getElementById('ruleEditIndex').value = '-1';
+    document.getElementById('ruleIP').value = ip;
+    document.getElementById('ruleName').value = '';
+    document.getElementById('ruleDL').value = 0;
+    document.getElementById('ruleUL').value = 0;
+    document.getElementById('ruleBlocked').checked = false;
+    document.getElementById('ipEditorTitle').textContent = `Atur Limit / Block untuk ${ip}`;
+    document.getElementById('btnCancelEdit').classList.remove('hidden');
+    toggleBlockInputs();
+    updateSpeedHint();
+  }
+  document.getElementById('ipEditorCard').scrollIntoView({ behavior: 'smooth', block: 'start' });
+  document.getElementById('ruleDL').focus();
+}
+
+function editIPRule(idx) {
+  const r = cfg.ip_rules[idx];
+  if (!r) return;
+  document.getElementById('ruleEditIndex').value = String(idx);
+  document.getElementById('ruleIP').value = r.ip || '';
+  document.getElementById('ruleName').value = r.name || '';
+  document.getElementById('ruleDL').value = r.download_kbps || 0;
+  document.getElementById('ruleUL').value = r.upload_kbps || 0;
+  document.getElementById('ruleBlocked').checked = !!r.blocked;
+  document.getElementById('ipEditorTitle').textContent = `Edit Aturan IP: ${r.ip}`;
+  document.getElementById('btnCancelEdit').classList.remove('hidden');
+  toggleBlockInputs();
+  updateSpeedHint();
+  document.getElementById('ipEditorCard').scrollIntoView({ behavior: 'smooth', block: 'start' });
+}
+
+async function saveIPRuleForm() {
+  const ip = document.getElementById('ruleIP').value.trim();
+  if (!ip) {
+    showToast('Masukkan alamat IP terlebih dahulu!', true);
+    document.getElementById('ruleIP').focus();
+    return;
+  }
+
+  const ipv4Regex = /^(\d{1,3}\.){3}\d{1,3}$/;
+  if (!ipv4Regex.test(ip)) {
+    showToast('Format IPv4 tidak valid (contoh: 192.168.1.20)', true);
+    return;
+  }
+
+  const rule = {
+    ip,
+    name: document.getElementById('ruleName').value.trim(),
+    download_kbps: Math.max(0, parseInt(document.getElementById('ruleDL').value) || 0),
+    upload_kbps: Math.max(0, parseInt(document.getElementById('ruleUL').value) || 0),
+    blocked: document.getElementById('ruleBlocked').checked
+  };
+
+  if (!cfg.ip_rules) cfg.ip_rules = [];
+  const editIdx = parseInt(document.getElementById('ruleEditIndex').value);
+  const sameIPIdx = cfg.ip_rules.findIndex(r => r.ip === ip);
+
+  if (editIdx >= 0 && editIdx < cfg.ip_rules.length) {
+    cfg.ip_rules[editIdx] = rule;
+  } else if (sameIPIdx >= 0) {
+    cfg.ip_rules[sameIPIdx] = rule;
+  } else {
+    cfg.ip_rules.push(rule);
+  }
+
+  await pushConfig();
+  resetIPRuleForm(); // Otomatis kosong kembali setelah disimpan!
+  renderIPRules();
+  fetchClients();
+  showToast(`Aturan untuk ${ip} diterapkan real-time!`);
+}
+
+async function removeIPRule(idx) {
+  cfg.ip_rules.splice(idx, 1);
+  await pushConfig();
+  resetIPRuleForm();
+  renderIPRules();
+  fetchClients();
+  showToast('Aturan IP dihapus.');
+}
+
 function renderIPRules() {
   const tbody = document.getElementById('ipRulesBody');
   tbody.innerHTML = '';
-  (cfg.ip_rules || []).forEach((r, idx) => {
+  const list = cfg.ip_rules || [];
+
+  if (list.length === 0) {
+    tbody.innerHTML = '<tr><td colspan="5" style="text-align:center;color:var(--muted);padding:16px">Belum ada aturan limit atau block IP.</td></tr>';
+    return;
+  }
+
+  list.forEach((r, idx) => {
     const tr = document.createElement('tr');
+    let badge = '<span class="pill pill-ok">Unlimited</span>';
+    let speedText = 'Unlimited / Unlimited';
+
+    if (r.blocked) {
+      badge = '<span class="pill pill-block">Blocked</span>';
+      speedText = 'Diblokir Total';
+    } else if ((r.download_kbps || 0) > 0 || (r.upload_kbps || 0) > 0) {
+      badge = '<span class="pill pill-warn">Limited</span>';
+      speedText = `DL: ${fmtSpeed(r.download_kbps)} | UL: ${fmtSpeed(r.upload_kbps)}`;
+    }
+
     tr.innerHTML = `
-      <td><input class="tbl-input" type="text" value="${r.ip || ''}" placeholder="192.168.1.x"></td>
-      <td><input class="tbl-input" type="text" value="${r.name || ''}" placeholder="HP Anak"></td>
-      <td><input class="tbl-input" type="number" style="width:80px" value="${r.download_kbps || 0}"></td>
-      <td><input class="tbl-input" type="number" style="width:80px" value="${r.upload_kbps || 0}"></td>
-      <td><input type="checkbox" ${r.blocked ? 'checked' : ''}></td>
-      <td><button class="btn-stop" style="padding:4px 8px;font-size:.75rem" onclick="removeIPRuleRow(${idx})">Hapus</button></td>
+      <td><strong>${escHtml(r.ip)}</strong></td>
+      <td>${r.name ? escHtml(r.name) : '<span style="color:var(--muted)">-</span>'}</td>
+      <td>${badge}</td>
+      <td>${speedText}</td>
+      <td>
+        <button class="btn-primary btn-sm" onclick="editIPRule(${idx})">Edit</button>
+        <button class="btn-stop btn-sm" onclick="removeIPRule(${idx})">Hapus</button>
+      </td>
     `;
     tbody.appendChild(tr);
   });
-}
-
-function addIPRuleRow(ip = '', name = '') {
-  collectIPRulesFromDOM();
-  cfg.ip_rules.push({ ip, name, download_kbps: 0, upload_kbps: 0, blocked: false });
-  renderIPRules();
-}
-
-function removeIPRuleRow(idx) {
-  collectIPRulesFromDOM();
-  cfg.ip_rules.splice(idx, 1);
-  renderIPRules();
-}
-
-function collectIPRulesFromDOM() {
-  const rows = document.querySelectorAll('#ipRulesBody tr');
-  const list = [];
-  rows.forEach(tr => {
-    const inputs = tr.querySelectorAll('input');
-    const ip = inputs[0].value.trim();
-    if (!ip) return;
-    list.push({
-      ip,
-      name: inputs[1].value.trim(),
-      download_kbps: parseInt(inputs[2].value) || 0,
-      upload_kbps: parseInt(inputs[3].value) || 0,
-      blocked: inputs[4].checked
-    });
-  });
-  cfg.ip_rules = list;
-}
-
-async function saveIPRules() {
-  collectIPRulesFromDOM();
-  await pushConfig();
-  fetchClients();
-  alert('Aturan IP diterapkan real-time!');
 }
 
 async function fetchClients() {
@@ -470,26 +1059,31 @@ async function fetchClients() {
     const list = await res.json();
     const tbody = document.getElementById('activeClientsBody');
     tbody.innerHTML = '';
+
+    if (!list || list.length === 0) {
+      tbody.innerHTML = '<tr><td colspan="5" style="text-align:center;color:var(--muted);padding:16px">Belum ada trafik perangkat terdeteksi.</td></tr>';
+      return;
+    }
+
     list.forEach(c => {
       const tr = document.createElement('tr');
-      const statusText = c.blocked ? '<span style="color:var(--danger);font-weight:600">Blocked</span>' : '<span style="color:var(--success)">Aktif</span>';
+      let statusHtml = '<span class="pill pill-ok">Aktif</span>';
+      if (c.blocked) {
+        statusHtml = '<span class="pill pill-block">Blocked</span>';
+      } else if ((c.download_kbps || 0) > 0 || (c.upload_kbps || 0) > 0) {
+        statusHtml = '<span class="pill pill-warn">Limited</span>';
+      }
+
       tr.innerHTML = `
-        <td>${c.ip} ${c.name ? '(' + c.name + ')' : ''}</td>
+        <td><strong>${escHtml(c.ip)}</strong> ${c.name ? '<span style="color:var(--muted)">(' + escHtml(c.name) + ')</span>' : ''}</td>
         <td>${c.active_conns}</td>
         <td>${fmtBytes(c.rx_bytes)} / ${fmtBytes(c.tx_bytes)}</td>
-        <td>${statusText}</td>
-        <td><button class="btn-primary" style="padding:4px 8px;font-size:.75rem" onclick="quickAddIP('${c.ip}')">Atur</button></td>
+        <td>${statusHtml}</td>
+        <td><button class="btn-primary btn-sm" onclick="quickAddIP('${escHtml(c.ip)}')">Atur</button></td>
       `;
       tbody.appendChild(tr);
     });
   } catch (e) {}
-}
-
-function quickAddIP(ip) {
-  collectIPRulesFromDOM();
-  if (!cfg.ip_rules.some(r => r.ip === ip)) {
-    addIPRuleRow(ip, '');
-  }
 }
 
 /* --- GEOSITE & DOMAIN FILTER --- */
@@ -510,13 +1104,13 @@ async function fetchGeositeStatus() {
     const box = document.getElementById('geositeStatusBox');
     let html = `<b>Status:</b> ${st.updating ? '<span style="color:var(--warn)">Sedang mengunduh...</span>' : (st.loaded ? '<span style="color:var(--success)">Aktif (' + st.rule_count.toLocaleString() + ' domain)</span>' : '<span style="color:var(--muted)">Belum dimuat</span>')}`;
     if (st.categories && st.categories.length) {
-      html += `<br><b>Kategori di file:</b> <code>${st.categories.join(', ')}</code>`;
+      html += `<br><b>Kategori di file:</b> <code>${escHtml(st.categories.join(', '))}</code>`;
     }
     if (st.last_updated) {
-      html += `<br><b>Terakhir diperbarui:</b> ${st.last_updated} (${st.file_size_kb} KB)`;
+      html += `<br><b>Terakhir diperbarui:</b> ${escHtml(st.last_updated)} (${st.file_size_kb} KB)`;
     }
     if (st.last_error) {
-      html += `<br><span style="color:var(--danger)"><b>Error:</b> ${st.last_error}</span>`;
+      html += `<br><span style="color:var(--danger)"><b>Error:</b> ${escHtml(st.last_error)}</span>`;
     }
     box.innerHTML = html;
   } catch (e) {}
@@ -531,7 +1125,7 @@ async function saveDomainFilter() {
   cfg.domain_blacklist = document.getElementById('cDomainBlacklist').value.split('\n').map(s => s.trim()).filter(Boolean);
   await pushConfig();
   setTimeout(fetchGeositeStatus, 500);
-  alert('Pengaturan Geosite & Filter Domain tersimpan!');
+  showToast('Pengaturan Geosite & Filter Domain tersimpan!');
 }
 
 async function updateGeositeNow() {
@@ -556,6 +1150,7 @@ function renderNetwork() {
   document.getElementById('cKeepalive').value = cfg.keepalive_sec;
   document.getElementById('cBypassIPs').value = (cfg.bypass_ips || []).join(',');
   document.getElementById('cIptablesScript').value = cfg.iptables_script;
+  document.getElementById('cAutoStart').checked = cfg.auto_start !== false;
   document.getElementById('cDNSCache').checked = cfg.dns_cache;
   document.getElementById('cDoHInsecure').checked = cfg.doh_insecure;
   document.getElementById('cAutoReconn').checked = cfg.auto_reconnect;
@@ -572,11 +1167,12 @@ async function saveNetworkConfig() {
   cfg.keepalive_sec = parseInt(document.getElementById('cKeepalive').value) || 5;
   cfg.bypass_ips = document.getElementById('cBypassIPs').value.split(',').map(s => s.trim()).filter(Boolean);
   cfg.iptables_script = document.getElementById('cIptablesScript').value.trim();
+  cfg.auto_start = document.getElementById('cAutoStart').checked;
   cfg.dns_cache = document.getElementById('cDNSCache').checked;
   cfg.doh_insecure = document.getElementById('cDoHInsecure').checked;
   cfg.auto_reconnect = document.getElementById('cAutoReconn').checked;
   await pushConfig();
-  alert('Pengaturan jaringan tersimpan!');
+  showToast('Pengaturan jaringan tersimpan!');
 }
 
 async function pushConfig() {
@@ -593,6 +1189,7 @@ async function control(action) {
     headers: {'Content-Type': 'application/json'},
     body: JSON.stringify({action})
   });
+  showToast(`Perintah ${action.toUpperCase()} dikirim.`);
 }
 
 function startSSE() {
@@ -609,7 +1206,8 @@ setInterval(async () => {
     const res = await fetch('/api/status');
     const st = await res.json();
     const badge = document.getElementById('statusBadge');
-    badge.textContent = st.state;
+    const text = document.getElementById('statusText');
+    text.textContent = st.state;
     badge.className = 'badge ' + st.state;
     document.getElementById('stServerIP').textContent = st.server_ip || '-';
     document.getElementById('stProxyIP').textContent = st.proxy_ip || '-';
