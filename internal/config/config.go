@@ -21,22 +21,33 @@ type Profile struct {
 	TCPNoDelay bool   `json:"tcp_nodelay"`
 }
 
+type IPRule struct {
+	IP           string `json:"ip"`
+	Name         string `json:"name"`
+	Blocked      bool   `json:"blocked"`
+	DownloadKBps int    `json:"download_kbps"` // 0 = unlimited
+	UploadKBps   int    `json:"upload_kbps"`   // 0 = unlimited
+}
+
 type Config struct {
-	WebPort        int       `json:"web_port"`
-	RedirPort      int       `json:"redir_port"`
-	DNSPort        int       `json:"dns_port"`
-	PrimaryDNS     string    `json:"primary_dns"`
-	SecondaryDNS   string    `json:"secondary_dns"`
-	DNSCache       bool      `json:"dns_cache"`
-	DoHInsecure    bool      `json:"doh_insecure"`
-	LanInterface   string    `json:"lan_interface"`
-	BypassIPs      []string  `json:"bypass_ips"`
-	IptablesScript string    `json:"iptables_script"`
-	AutoReconnect  bool      `json:"auto_reconnect"`
-	ReconnectDelay int       `json:"reconnect_delay"`
-	KeepaliveSec   int       `json:"keepalive_sec"`
-	ActiveProfile  string    `json:"active_profile"`
-	Profiles       []Profile `json:"profiles"`
+	WebPort         int       `json:"web_port"`
+	RedirPort       int       `json:"redir_port"`
+	DNSPort         int       `json:"dns_port"`
+	PrimaryDNS      string    `json:"primary_dns"`
+	SecondaryDNS    string    `json:"secondary_dns"`
+	DNSCache        bool      `json:"dns_cache"`
+	DoHInsecure     bool      `json:"doh_insecure"`
+	DomainWhitelist []string  `json:"domain_whitelist"`
+	DomainBlacklist []string  `json:"domain_blacklist"`
+	IPRules         []IPRule  `json:"ip_rules"`
+	LanInterface    string    `json:"lan_interface"`
+	BypassIPs       []string  `json:"bypass_ips"`
+	IptablesScript  string    `json:"iptables_script"`
+	AutoReconnect   bool      `json:"auto_reconnect"`
+	ReconnectDelay  int       `json:"reconnect_delay"`
+	KeepaliveSec    int       `json:"keepalive_sec"`
+	ActiveProfile   string    `json:"active_profile"`
+	Profiles        []Profile `json:"profiles"`
 }
 
 type Manager struct {
@@ -67,20 +78,23 @@ func NewManager(path string) (*Manager, error) {
 
 func defaultConfig() Config {
 	return Config{
-		WebPort:        8080,
-		RedirPort:      1081,
-		DNSPort:        5354,
-		PrimaryDNS:     "https://dns.adguard-dns.com/dns-query",
-		SecondaryDNS:   "https://94.140.15.15/dns-query",
-		DNSCache:       true,
-		DoHInsecure:    false,
-		LanInterface:   "br-lan",
-		BypassIPs:      []string{},
-		IptablesScript: "/etc/sshproxies/iptables.sh",
-		AutoReconnect:  true,
-		ReconnectDelay: 3,
-		KeepaliveSec:   5,
-		ActiveProfile:  "default-1",
+		WebPort:         8080,
+		RedirPort:       1081,
+		DNSPort:         5354,
+		PrimaryDNS:      "https://dns.adguard-dns.com/dns-query",
+		SecondaryDNS:    "https://94.140.15.15/dns-query",
+		DNSCache:        true,
+		DoHInsecure:     false,
+		DomainWhitelist: []string{},
+		DomainBlacklist: []string{"doubleclick.net", "googlesyndication.com"},
+		IPRules:         []IPRule{},
+		LanInterface:    "br-lan",
+		BypassIPs:       []string{},
+		IptablesScript:  "/etc/sshproxies/iptables.sh",
+		AutoReconnect:   true,
+		ReconnectDelay:  3,
+		KeepaliveSec:    5,
+		ActiveProfile:   "default-1",
 		Profiles: []Profile{
 			{
 				ID:         "default-1",
@@ -103,6 +117,9 @@ func (m *Manager) Get() Config {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	cp := m.cfg
+	cp.DomainWhitelist = append([]string(nil), m.cfg.DomainWhitelist...)
+	cp.DomainBlacklist = append([]string(nil), m.cfg.DomainBlacklist...)
+	cp.IPRules = append([]IPRule(nil), m.cfg.IPRules...)
 	cp.BypassIPs = append([]string(nil), m.cfg.BypassIPs...)
 	cp.Profiles = append([]Profile(nil), m.cfg.Profiles...)
 	return cp
@@ -140,6 +157,15 @@ func (m *Manager) Save(newCfg Config) error {
 	}
 	if newCfg.KeepaliveSec <= 0 {
 		newCfg.KeepaliveSec = 5
+	}
+	if newCfg.DomainWhitelist == nil {
+		newCfg.DomainWhitelist = []string{}
+	}
+	if newCfg.DomainBlacklist == nil {
+		newCfg.DomainBlacklist = []string{}
+	}
+	if newCfg.IPRules == nil {
+		newCfg.IPRules = []IPRule{}
 	}
 	if newCfg.BypassIPs == nil {
 		newCfg.BypassIPs = []string{}
