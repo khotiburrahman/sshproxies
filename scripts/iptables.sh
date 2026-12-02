@@ -74,6 +74,12 @@ apply_block_rules() {
 start_nat_rules() {
     stop_nat_rules
 
+    # Hapus sesi conntrack lama agar NAT memakai IP modem terbaru
+    if command -v conntrack >/dev/null 2>&1; then
+        [ -n "$SSH_IP" ] && conntrack -D -d "$SSH_IP" >/dev/null 2>&1 || true
+        [ -n "$PROXY_IP" ] && conntrack -D -d "$PROXY_IP" >/dev/null 2>&1 || true
+    fi
+
     iptables -t nat -N "$NAT_CHAIN"
 
     # 1. Anti-looping utama: kecualikan paket keluar milik proses sshproxies (SO_MARK 0x162)
