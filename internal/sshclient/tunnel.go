@@ -133,7 +133,7 @@ func (m *Manager) connectionLoop(ctx context.Context) {
 
 		dialRes, err := injector.DialSSHWithPayload(ctx, prof, 12*time.Second)
 		if err != nil {
-			logger.Log("[SSH] Gagal dial: %v", err)
+			logger.Log("%v", err)
 			if !cfg.AutoReconnect {
 				m.Stop()
 				return
@@ -153,7 +153,7 @@ func (m *Manager) connectionLoop(ctx context.Context) {
 		sshConn, chans, reqs, err := ssh.NewClientConn(dialRes.Conn, targetAddr, sshCfg)
 		if err != nil {
 			_ = dialRes.Conn.Close()
-			logger.Log("[SSH] Handshake / autentikasi gagal: %v", err)
+			logger.Log("%s", classifySSHError(err))
 			if !cfg.AutoReconnect {
 				m.Stop()
 				return
@@ -174,7 +174,7 @@ func (m *Manager) connectionLoop(ctx context.Context) {
 		m.connectedAt = time.Now()
 		m.mu.Unlock()
 
-		logger.Log("[SSH] Terhubung ke %s (Server IP: %s)", targetAddr, dialRes.ServerIP)
+		logger.Log("[SSH] Berhasil terhubung & terautentikasi ke %s (Server IP: %s)", targetAddr, dialRes.ServerIP)
 		m.fwMgr.Apply(cfg, dialRes.ServerIP, dialRes.ProxyIP)
 
 		err = m.monitorSession(ctx, client, time.Duration(cfg.KeepaliveSec)*time.Second, initialIPs)
@@ -199,6 +199,25 @@ func (m *Manager) connectionLoop(ctx context.Context) {
 	}
 }
 
+func classifySSHError(err error) string {
+	msg := strings.ToLower(err.Error())
+	switch {
+	case strings.Contains(msg, "unable to authenticate"),
+		strings.Contains(msg, "no supported methods remain"):
+		return fmt.Sprintf("[SSH][AUTH FAILED] Autentikasi SSH ditolak server — periksa username atau password akun SSH! (%v)", err)
+	case strings.Contains(msg, "handshake failed"):
+		return fmt.Sprintf("[SSH][HANDSHAKE] Negosiasi SSH gagal — pastikan port SSH benar dan payload cocok (%v)", err)
+	case strings.Contains(msg, "i/o timeout"),
+		strings.Contains(msg, "timed out"):
+		return "[MODEM/WAN] Timeout saat login SSH — koneksi modem melambat atau terputus"
+	case strings.Contains(msg, "connection reset"),
+		strings.Contains(msg, "eof"):
+		return "[SSH/PROXY] Koneksi diputus paksa (reset/EOF) saat negosiasi SSH"
+	default:
+		return fmt.Sprintf("[SSH][ERROR] Gagal membuat sesi SSH: %v", err)
+	}
+}
+
 func (m *Manager) monitorSession(ctx context.Context, client *ssh.Client, interval time.Duration, initialIPs string) error {
 	done := make(chan error, 1)
 	go func() {
@@ -216,11 +235,17 @@ func (m *Manager) monitorSession(ctx context.Context, client *ssh.Client, interv
 		case <-ctx.Done():
 			return ctx.Err()
 		case err := <-done:
-			return err
+			if err == nil {
+				return errors.New("[TUNNEL] Server SSH menutup sesi secara normal (EOF)")
+			}
+			return fmt.Errorf("[TUNNEL] Sesi SSH terputus: %v", err)
 		case <-ipTicker.C:
 			currIPs := getLocalIPv4Snapshot()
-			if initialIPs != "" && currIPs != "" && currIPs != initialIPs {
-				return fmt.Errorf("IP jaringan berubah (%s -> %s)", initialIPs, currIPs)
+			if currIPs == "" {
+				return errors.New("[MODEM/WAN] Koneksi modem hilang (tidak ada interface IP aktif)")
+			}
+			if initialIPs != "" && currIPs != initialIPs {
+				return fmt.Errorf("[MODEM/WAN] IP jaringan berubah (%s -> %s)", initialIPs, currIPs)
 			}
 		case <-kaTicker.C:
 			if err := sendKeepaliveWithTimeout(ctx, client, 5*time.Second); err != nil {
@@ -245,11 +270,11 @@ func sendKeepaliveWithTimeout(ctx context.Context, client *ssh.Client, timeout t
 		return ctx.Err()
 	case err := <-errCh:
 		if err != nil {
-			return fmt.Errorf("keepalive gagal: %w", err)
+			return fmt.Errorf("[MODEM/WAN] Keepalive gagal (jalur internet/modem putus): %v", err)
 		}
 		return nil
 	case <-timer.C:
-		return errors.New("keepalive timeout (tidak ada respons dalam 5 detik)")
+		return errors.New("[MODEM/WAN] Keepalive timeout 5 detik (modem bengong atau koneksi hilang)")
 	}
 }
 
