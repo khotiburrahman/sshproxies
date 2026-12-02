@@ -6,12 +6,12 @@ import (
 	"os/signal"
 	"syscall"
 
-	"github.com/username/sshproxies/internal/config"
-	"github.com/username/sshproxies/internal/dns"
-	"github.com/username/sshproxies/internal/firewall"
-	"github.com/username/sshproxies/internal/logger"
-	"github.com/username/sshproxies/internal/sshclient"
-	"github.com/username/sshproxies/internal/webui"
+	"github.com/khotiburrahman/sshproxies/internal/config"
+	"github.com/khotiburrahman/sshproxies/internal/dns"
+	"github.com/khotiburrahman/sshproxies/internal/firewall"
+	"github.com/khotiburrahman/sshproxies/internal/logger"
+	"github.com/khotiburrahman/sshproxies/internal/sshclient"
+	"github.com/khotiburrahman/sshproxies/internal/webui"
 )
 
 func main() {
