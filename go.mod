@@ -1,4 +1,4 @@
-module github.com/username/sshproxies
+module github.com/khotiburrahman/sshproxies
 
 go 1.22
 
