@@ -45,6 +45,8 @@ func (s *Server) Start() error {
 	mux.Handle("/", http.FileServer(http.FS(sub)))
 	mux.HandleFunc("/api/status", s.handleStatus)
 	mux.HandleFunc("/api/clients", s.handleClients)
+	mux.HandleFunc("/api/geosite/status", s.handleGeositeStatus)
+	mux.HandleFunc("/api/geosite/update", s.handleGeositeUpdate)
 	mux.HandleFunc("/api/control", s.handleControl)
 	mux.HandleFunc("/api/config", s.handleConfig)
 	mux.HandleFunc("/api/logs", s.handleLogs)
@@ -61,6 +63,22 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleClients(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(s.limMgr.GetClientStats())
+}
+
+func (s *Server) handleGeositeStatus(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(s.dnsSrv.GeositeStatus())
+}
+
+func (s *Server) handleGeositeUpdate(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	s.dnsSrv.UpdateGeosite()
+	s.dnsSrv.ClearCache()
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]string{"status": "updating"})
 }
 
 func (s *Server) handleControl(w http.ResponseWriter, r *http.Request) {
@@ -117,6 +135,12 @@ func (s *Server) handleConfig(w http.ResponseWriter, r *http.Request) {
 		s.limMgr.SyncRules()
 		s.dnsSrv.ClearCache()
 
+		if oldCfg.GeositeEnabled != newCfg.GeositeEnabled ||
+			oldCfg.GeositeCategory != newCfg.GeositeCategory ||
+			oldCfg.GeositePath != newCfg.GeositePath {
+			s.dnsSrv.ReloadGeosite()
+		}
+
 		if oldCfg.RedirPort != newCfg.RedirPort {
 			s.redirSrv.Stop()
 			_ = s.redirSrv.Start()
@@ -126,7 +150,7 @@ func (s *Server) handleConfig(w http.ResponseWriter, r *http.Request) {
 			_ = s.dnsSrv.Start()
 		}
 
-		logger.Log("[CONFIG] Pengaturan disimpan & aturan IP/Domain diterapkan real-time.")
+		logger.Log("[CONFIG] Pengaturan disimpan & aturan diterapkan real-time.")
 		_ = json.NewEncoder(w).Encode(map[string]string{"status": "saved"})
 		return
 	}
