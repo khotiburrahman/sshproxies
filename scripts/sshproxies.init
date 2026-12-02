@@ -7,10 +7,21 @@ USE_PROCD=1
 PROG=/usr/bin/sshproxies
 CONF=/etc/sshproxies/config.json
 SCRIPT=/etc/sshproxies/iptables.sh
+LAN_IFACE=br-lan
+
+ntp_redirect_start() {
+    iptables -t nat -D PREROUTING -i "$LAN_IFACE" -p udp --dport 123 -j REDIRECT --to-ports 123 2>/dev/null
+    iptables -t nat -I PREROUTING 1 -i "$LAN_IFACE" -p udp --dport 123 -j REDIRECT --to-ports 123
+}
+
+ntp_redirect_stop() {
+    iptables -t nat -D PREROUTING -i "$LAN_IFACE" -p udp --dport 123 -j REDIRECT --to-ports 123 2>/dev/null
+}
 
 start_service() {
     mkdir -p /etc/sshproxies
     [ -f "$SCRIPT" ] && chmod +x "$SCRIPT"
+    ntp_redirect_start
 
     procd_open_instance
     procd_set_param command "$PROG" -config "$CONF"
@@ -28,5 +39,6 @@ reload_service() {
 }
 
 stop_service() {
+    ntp_redirect_stop
     [ -f "$SCRIPT" ] && /bin/sh "$SCRIPT" stop >/dev/null 2>&1
 }
