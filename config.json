@@ -6,6 +6,11 @@
   "secondary_dns": "https://94.140.15.15/dns-query",
   "dns_cache": true,
   "doh_insecure": false,
+  "geosite_enabled": true,
+  "geosite_url": "https://raw.githubusercontent.com/khotiburrahman/oisd_big_clash/refs/heads/main/geosite.dat",
+  "geosite_path": "/etc/sshproxies/geosite.dat",
+  "geosite_category": "",
+  "geosite_update_hours": 24,
   "domain_whitelist": [
     "whatsapp.net",
     "whatsapp.com"
