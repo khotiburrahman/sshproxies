@@ -28,6 +28,7 @@ type Config struct {
 	PrimaryDNS     string    `json:"primary_dns"`
 	SecondaryDNS   string    `json:"secondary_dns"`
 	DNSCache       bool      `json:"dns_cache"`
+	DoHInsecure    bool      `json:"doh_insecure"`
 	LanInterface   string    `json:"lan_interface"`
 	BypassIPs      []string  `json:"bypass_ips"`
 	IptablesScript string    `json:"iptables_script"`
@@ -68,16 +69,17 @@ func defaultConfig() Config {
 	return Config{
 		WebPort:        8080,
 		RedirPort:      1081,
-		DNSPort:        5353,
-		PrimaryDNS:     "94.140.14.14",
-		SecondaryDNS:   "94.140.15.15",
+		DNSPort:        5354,
+		PrimaryDNS:     "https://dns.adguard-dns.com/dns-query",
+		SecondaryDNS:   "https://94.140.15.15/dns-query",
 		DNSCache:       true,
+		DoHInsecure:    false,
 		LanInterface:   "br-lan",
 		BypassIPs:      []string{},
 		IptablesScript: "/etc/sshproxies/iptables.sh",
 		AutoReconnect:  true,
 		ReconnectDelay: 3,
-		KeepaliveSec:   10,
+		KeepaliveSec:   5,
 		ActiveProfile:  "default-1",
 		Profiles: []Profile{
 			{
@@ -131,13 +133,13 @@ func (m *Manager) Save(newCfg Config) error {
 		newCfg.RedirPort = 1081
 	}
 	if newCfg.DNSPort <= 0 {
-		newCfg.DNSPort = 5353
+		newCfg.DNSPort = 5354
 	}
 	if newCfg.ReconnectDelay <= 0 {
 		newCfg.ReconnectDelay = 3
 	}
 	if newCfg.KeepaliveSec <= 0 {
-		newCfg.KeepaliveSec = 10
+		newCfg.KeepaliveSec = 5
 	}
 	if newCfg.BypassIPs == nil {
 		newCfg.BypassIPs = []string{}
