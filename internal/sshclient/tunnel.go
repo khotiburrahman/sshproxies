@@ -11,14 +11,14 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
-	"github.com/username/sshproxies/internal/config"
-	"github.com/username/sshproxies/internal/firewall"
-	"github.com/username/sshproxies/internal/injector"
-	"github.com/username/sshproxies/internal/logger"
+	"github.com/khotiburrahman/sshproxies/internal/config"
+	"github.com/khotiburrahman/sshproxies/internal/firewall"
+	"github.com/khotiburrahman/sshproxies/internal/injector"
+	"github.com/khotiburrahman/sshproxies/internal/logger"
 )
 
 type Status struct {
-	State         string `json:"state"` // "Disconnected", "Connecting", "Connected"
+	State         string `json:"state"`
 	ProfileName   string `json:"profile_name"`
 	ServerIP      string `json:"server_ip"`
 	ProxyIP       string `json:"proxy_ip"`
@@ -174,7 +174,6 @@ func (m *Manager) connectionLoop(ctx context.Context) {
 		logger.Log("[SSH] Terhubung ke %s (Server IP: %s)", targetAddr, dialRes.ServerIP)
 		m.fwMgr.Apply(cfg, dialRes.ServerIP, dialRes.ProxyIP)
 
-		// Jalankan keepalive hingga sesi terputus atau dibatalkan
 		err = m.monitorSession(ctx, client, time.Duration(cfg.KeepaliveSec)*time.Second)
 		m.closeSession()
 
