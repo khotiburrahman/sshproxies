@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"sort"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -161,6 +163,7 @@ func (m *Manager) connectionLoop(ctx context.Context) {
 		}
 
 		client := ssh.NewClient(sshConn, chans, reqs)
+		initialIPs := getLocalIPv4Snapshot()
 
 		m.mu.Lock()
 		m.client = client
@@ -174,7 +177,7 @@ func (m *Manager) connectionLoop(ctx context.Context) {
 		logger.Log("[SSH] Terhubung ke %s (Server IP: %s)", targetAddr, dialRes.ServerIP)
 		m.fwMgr.Apply(cfg, dialRes.ServerIP, dialRes.ProxyIP)
 
-		err = m.monitorSession(ctx, client, time.Duration(cfg.KeepaliveSec)*time.Second)
+		err = m.monitorSession(ctx, client, time.Duration(cfg.KeepaliveSec)*time.Second, initialIPs)
 		m.closeSession()
 
 		if ctx.Err() != nil {
@@ -196,14 +199,17 @@ func (m *Manager) connectionLoop(ctx context.Context) {
 	}
 }
 
-func (m *Manager) monitorSession(ctx context.Context, client *ssh.Client, interval time.Duration) error {
+func (m *Manager) monitorSession(ctx context.Context, client *ssh.Client, interval time.Duration, initialIPs string) error {
 	done := make(chan error, 1)
 	go func() {
 		done <- client.Wait()
 	}()
 
-	ticker := time.NewTicker(interval)
-	defer ticker.Stop()
+	kaTicker := time.NewTicker(interval)
+	defer kaTicker.Stop()
+
+	ipTicker := time.NewTicker(2 * time.Second)
+	defer ipTicker.Stop()
 
 	for {
 		select {
@@ -211,13 +217,57 @@ func (m *Manager) monitorSession(ctx context.Context, client *ssh.Client, interv
 			return ctx.Err()
 		case err := <-done:
 			return err
-		case <-ticker.C:
-			_, _, err := client.SendRequest("keepalive@openssh.com", true, nil)
-			if err != nil {
-				return fmt.Errorf("keepalive timeout: %w", err)
+		case <-ipTicker.C:
+			currIPs := getLocalIPv4Snapshot()
+			if initialIPs != "" && currIPs != "" && currIPs != initialIPs {
+				return fmt.Errorf("IP jaringan berubah (%s -> %s)", initialIPs, currIPs)
+			}
+		case <-kaTicker.C:
+			if err := sendKeepaliveWithTimeout(ctx, client, 5*time.Second); err != nil {
+				return err
 			}
 		}
 	}
+}
+
+func sendKeepaliveWithTimeout(ctx context.Context, client *ssh.Client, timeout time.Duration) error {
+	errCh := make(chan error, 1)
+	go func() {
+		_, _, err := client.SendRequest("keepalive@openssh.com", true, nil)
+		errCh <- err
+	}()
+
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case err := <-errCh:
+		if err != nil {
+			return fmt.Errorf("keepalive gagal: %w", err)
+		}
+		return nil
+	case <-timer.C:
+		return errors.New("keepalive timeout (tidak ada respons dalam 5 detik)")
+	}
+}
+
+func getLocalIPv4Snapshot() string {
+	addrs, err := net.InterfaceAddrs()
+	if err != nil {
+		return ""
+	}
+	var ips []string
+	for _, a := range addrs {
+		if ipNet, ok := a.(*net.IPNet); ok && !ipNet.IP.IsLoopback() {
+			if ip4 := ipNet.IP.To4(); ip4 != nil {
+				ips = append(ips, ip4.String())
+			}
+		}
+	}
+	sort.Strings(ips)
+	return strings.Join(ips, ",")
 }
 
 func (m *Manager) Dial(network, addr string) (net.Conn, error) {
