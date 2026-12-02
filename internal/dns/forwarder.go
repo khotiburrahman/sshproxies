@@ -108,6 +108,12 @@ func (f *Forwarder) Stop() {
 	}
 }
 
+func (f *Forwarder) ResetConnections() {
+	if f.transport != nil {
+		f.transport.CloseIdleConnections()
+	}
+}
+
 func (f *Forwarder) ClearCache() {
 	f.mu.Lock()
 	f.cache = make(map[string]cacheEntry)
