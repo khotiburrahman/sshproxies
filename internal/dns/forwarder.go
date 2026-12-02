@@ -1,11 +1,16 @@
 package dns
 
 import (
+	"bytes"
+	"context"
+	"crypto/tls"
 	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
 	"net"
+	"net/http"
+	"strings"
 	"sync"
 	"time"
 
@@ -20,20 +25,41 @@ type cacheEntry struct {
 }
 
 type Forwarder struct {
-	cfgMgr    *config.Manager
-	tunnelMgr *sshclient.Manager
-	udpConn   *net.UDPConn
-	tcpLn     net.Listener
+	cfgMgr     *config.Manager
+	tunnelMgr  *sshclient.Manager
+	udpConn    *net.UDPConn
+	tcpLn      net.Listener
+	httpClient *http.Client
+	transport  *http.Transport
 
 	mu    sync.RWMutex
 	cache map[string]cacheEntry
 }
 
 func NewForwarder(cfgMgr *config.Manager, tunnelMgr *sshclient.Manager) *Forwarder {
+	tr := &http.Transport{
+		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			return tunnelMgr.Dial(network, addr)
+		},
+		ForceAttemptHTTP2:     true,
+		MaxIdleConns:          10,
+		IdleConnTimeout:       60 * time.Second,
+		TLSHandshakeTimeout:   8 * time.Second,
+		ResponseHeaderTimeout: 8 * time.Second,
+		TLSClientConfig: &tls.Config{
+			InsecureSkipVerify: cfgMgr.Get().DoHInsecure,
+		},
+	}
+
 	return &Forwarder{
 		cfgMgr:    cfgMgr,
 		tunnelMgr: tunnelMgr,
-		cache:     make(map[string]cacheEntry),
+		transport: tr,
+		httpClient: &http.Client{
+			Transport: tr,
+			Timeout:   8 * time.Second,
+		},
+		cache: make(map[string]cacheEntry),
 	}
 }
 
@@ -58,7 +84,7 @@ func (f *Forwarder) Start() error {
 	}
 	f.tcpLn = tcpLn
 
-	logger.Log("[DNS] DNS Forwarder aktif pada UDP/TCP port %d (via SSH Tunnel)", port)
+	logger.Log("[DNS] DNS Forwarder aktif pada UDP/TCP port %d (DoH & TCP via SSH)", port)
 
 	go f.serveUDP()
 	go f.serveTCP()
@@ -71,6 +97,9 @@ func (f *Forwarder) Stop() {
 	}
 	if f.tcpLn != nil {
 		_ = f.tcpLn.Close()
+	}
+	if f.transport != nil {
+		f.transport.CloseIdleConnections()
 	}
 }
 
@@ -133,7 +162,12 @@ func (f *Forwarder) resolve(query []byte) ([]byte, error) {
 	}
 
 	cfg := f.cfgMgr.Get()
-	txID := query[:2]
+	if f.transport.TLSClientConfig.InsecureSkipVerify != cfg.DoHInsecure {
+		f.transport.TLSClientConfig.InsecureSkipVerify = cfg.DoHInsecure
+		f.transport.CloseIdleConnections()
+	}
+
+	txID := append([]byte(nil), query[:2]...)
 	cacheKey := string(query[2:])
 
 	if cfg.DNSCache {
@@ -147,18 +181,28 @@ func (f *Forwarder) resolve(query []byte) ([]byte, error) {
 		}
 	}
 
-	upstreams := []string{cfg.PrimaryDNS}
-	if cfg.SecondaryDNS != "" && cfg.SecondaryDNS != cfg.PrimaryDNS {
-		upstreams = append(upstreams, cfg.SecondaryDNS)
+	upstreams := []string{strings.TrimSpace(cfg.PrimaryDNS)}
+	sec := strings.TrimSpace(cfg.SecondaryDNS)
+	if sec != "" && sec != upstreams[0] {
+		upstreams = append(upstreams, sec)
 	}
 
 	var lastErr error
-	for _, dnsIP := range upstreams {
-		if dnsIP == "" {
+	for _, upstream := range upstreams {
+		if upstream == "" {
 			continue
 		}
-		resp, err := f.queryOverSSH(dnsIP, query)
-		if err == nil {
+
+		var resp []byte
+		var err error
+
+		if strings.HasPrefix(upstream, "https://") || strings.HasPrefix(upstream, "http://") {
+			resp, err = f.queryDoH(upstream, query, txID)
+		} else {
+			resp, err = f.queryOverSSH(upstream, query, txID)
+		}
+
+		if err == nil && len(resp) >= 12 {
 			if cfg.DNSCache {
 				f.mu.Lock()
 				if len(f.cache) > 2000 {
@@ -177,7 +221,47 @@ func (f *Forwarder) resolve(query []byte) ([]byte, error) {
 	return nil, lastErr
 }
 
-func (f *Forwarder) queryOverSSH(dnsIP string, query []byte) ([]byte, error) {
+// queryDoH mengirim paket DNS RFC 8484 (application/dns-message) melalui jalur SSH
+func (f *Forwarder) queryDoH(dohURL string, query, txID []byte) ([]byte, error) {
+	wireQuery := append([]byte(nil), query...)
+	wireQuery[0] = 0
+	wireQuery[1] = 0
+
+	ctx, cancel := context.WithTimeout(context.Background(), 7*time.Second)
+	defer cancel()
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, dohURL, bytes.NewReader(wireQuery))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/dns-message")
+	req.Header.Set("Accept", "application/dns-message")
+
+	respHTTP, err := f.httpClient.Do(req)
+	if err != nil {
+		f.transport.CloseIdleConnections()
+		return nil, err
+	}
+	defer respHTTP.Body.Close()
+
+	if respHTTP.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("DoH HTTP status %d", respHTTP.StatusCode)
+	}
+
+	resp, err := io.ReadAll(io.LimitReader(respHTTP.Body, 4096))
+	if err != nil {
+		return nil, err
+	}
+	if len(resp) < 12 {
+		return nil, errors.New("respons DoH terlalu pendek")
+	}
+
+	copy(resp[:2], txID)
+	return resp, nil
+}
+
+// queryOverSSH fallback untuk DNS TCP port 53 biasa di dalam jalur SSH
+func (f *Forwarder) queryOverSSH(dnsIP string, query, txID []byte) ([]byte, error) {
 	conn, err := f.tunnelMgr.Dial("tcp", net.JoinHostPort(dnsIP, "53"))
 	if err != nil {
 		return nil, err
@@ -199,7 +283,7 @@ func (f *Forwarder) queryOverSSH(dnsIP string, query []byte) ([]byte, error) {
 		return nil, err
 	}
 	respLen := binary.BigEndian.Uint16(lenBuf[:])
-	if respLen == 0 || respLen > 4096 {
+	if respLen < 12 || respLen > 4096 {
 		return nil, errors.New("panjang respons DNS tidak valid")
 	}
 
@@ -207,5 +291,6 @@ func (f *Forwarder) queryOverSSH(dnsIP string, query []byte) ([]byte, error) {
 	if _, err := io.ReadFull(conn, resp); err != nil {
 		return nil, err
 	}
+	copy(resp[:2], txID)
 	return resp, nil
 }
