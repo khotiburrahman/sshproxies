@@ -29,6 +29,7 @@ type Forwarder struct {
 	cfgMgr     *config.Manager
 	tunnelMgr  *sshclient.Manager
 	limMgr     *limiter.Manager
+	geosite    *GeositeManager
 	udpConn    *net.UDPConn
 	tcpLn      net.Listener
 	httpClient *http.Client
@@ -57,6 +58,7 @@ func NewForwarder(cfgMgr *config.Manager, tunnelMgr *sshclient.Manager, limMgr *
 		cfgMgr:    cfgMgr,
 		tunnelMgr: tunnelMgr,
 		limMgr:    limMgr,
+		geosite:   NewGeositeManager(cfgMgr, tunnelMgr),
 		transport: tr,
 		httpClient: &http.Client{
 			Transport: tr,
@@ -87,7 +89,7 @@ func (f *Forwarder) Start() error {
 	}
 	f.tcpLn = tcpLn
 
-	logger.Log("[DNS] DNS Forwarder aktif pada UDP/TCP port %d (DoH + Domain Filter)", port)
+	logger.Log("[DNS] DNS Forwarder aktif pada UDP/TCP port %d (DoH + Geosite + Whitelist/Blacklist)", port)
 
 	go f.serveUDP()
 	go f.serveTCP()
@@ -110,6 +112,25 @@ func (f *Forwarder) ClearCache() {
 	f.mu.Lock()
 	f.cache = make(map[string]cacheEntry)
 	f.mu.Unlock()
+}
+
+func (f *Forwarder) ReloadGeosite() {
+	cfg := f.cfgMgr.Get()
+	if !cfg.GeositeEnabled {
+		f.geosite.Clear()
+		return
+	}
+	if err := f.geosite.LoadFromDisk(); err != nil {
+		go f.geosite.UpdateFromURL()
+	}
+}
+
+func (f *Forwarder) UpdateGeosite() {
+	go f.geosite.UpdateFromURL()
+}
+
+func (f *Forwarder) GeositeStatus() GeositeInfo {
+	return f.geosite.GetStatus()
 }
 
 func (f *Forwarder) serveUDP() {
@@ -181,8 +202,12 @@ func (f *Forwarder) resolve(query []byte) ([]byte, error) {
 	cfg := f.cfgMgr.Get()
 	domain, qType, qEnd, ok := parseDNSQuestion(query)
 	if ok && domain != "" {
-		if !isWhitelisted(domain, cfg.DomainWhitelist) && isBlacklisted(domain, cfg.DomainBlacklist) {
-			return buildBlockedDNSResponse(query, qType, qEnd), nil
+		// 1. Whitelist selalu menang
+		if !matchDomainList(domain, cfg.DomainWhitelist) {
+			// 2. Blacklist manual atau Geosite AdBlock
+			if matchDomainList(domain, cfg.DomainBlacklist) || f.geosite.Match(domain) {
+				return buildBlockedDNSResponse(query, qType, qEnd), nil
+			}
 		}
 	}
 
@@ -245,14 +270,6 @@ func (f *Forwarder) resolve(query []byte) ([]byte, error) {
 	return nil, lastErr
 }
 
-func isWhitelisted(domain string, list []string) bool {
-	return matchDomainList(domain, list)
-}
-
-func isBlacklisted(domain string, list []string) bool {
-	return matchDomainList(domain, list)
-}
-
 func matchDomainList(domain string, list []string) bool {
 	d := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(domain)), ".")
 	for _, raw := range list {
@@ -308,36 +325,32 @@ func buildBlockedDNSResponse(query []byte, qType uint16, qEnd int) []byte {
 	resp := make([]byte, 0, qEnd+32)
 	resp = append(resp, query[:qEnd]...)
 
-	// Header flags: QR=1, RD=1, RA=1, RCODE=0 (NOERROR)
 	resp[2] = 0x81
 	resp[3] = 0x80
-	// QDCOUNT = 1
 	resp[4], resp[5] = 0x00, 0x01
-	// NSCOUNT = 0, ARCOUNT = 0
 	resp[8], resp[9], resp[10], resp[11] = 0, 0, 0, 0
 
 	if qType == 1 { // IPv4 (A) -> 0.0.0.0
 		resp[6], resp[7] = 0x00, 0x01
 		resp = append(resp,
-			0xC0, 0x0C, // Name pointer ke offset 12
-			0x00, 0x01, // Type A
-			0x00, 0x01, // Class IN
-			0x00, 0x00, 0x00, 0x1E, // TTL 30s
-			0x00, 0x04, // RDLENGTH 4
-			0x00, 0x00, 0x00, 0x00, // 0.0.0.0
+			0xC0, 0x0C,
+			0x00, 0x01,
+			0x00, 0x01,
+			0x00, 0x00, 0x00, 0x1E,
+			0x00, 0x04,
+			0x00, 0x00, 0x00, 0x00,
 		)
 	} else if qType == 28 { // IPv6 (AAAA) -> ::
 		resp[6], resp[7] = 0x00, 0x01
 		resp = append(resp,
 			0xC0, 0x0C,
-			0x00, 0x1C, // Type AAAA
-			0x00, 0x01, // Class IN
+			0x00, 0x1C,
+			0x00, 0x01,
 			0x00, 0x00, 0x00, 0x1E,
-			0x00, 0x10, // RDLENGTH 16
+			0x00, 0x10,
 			0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
 		)
 	} else {
-		// Tipe lain (HTTPS/SVCB/MX/dll) -> NODATA (0 answer)
 		resp[6], resp[7] = 0x00, 0x00
 	}
 	return resp
