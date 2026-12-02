@@ -1,0 +1,30 @@
+{
+  "web_port": 8080,
+  "redir_port": 1081,
+  "dns_port": 5353,
+  "primary_dns": "94.140.14.14",
+  "secondary_dns": "94.140.15.15",
+  "dns_cache": true,
+  "lan_interface": "br-lan",
+  "bypass_ips": [],
+  "iptables_script": "/etc/sshproxies/iptables.sh",
+  "auto_reconnect": true,
+  "reconnect_delay": 3,
+  "keepalive_sec": 10,
+  "active_profile": "default-1",
+  "profiles": [
+    {
+      "id": "default-1",
+      "name": "Server Utama (SSH + HTTP Proxy)",
+      "mode": "ssh_http",
+      "ssh_host": "vpn.example.com",
+      "ssh_port": 443,
+      "ssh_user": "user",
+      "ssh_pass": "pass",
+      "proxy_host": "127.0.0.1",
+      "proxy_port": 8080,
+      "payload": "CONNECT [host_port] HTTP/1.1[crlf]Host: [host][crlf]Connection: keep-alive[crlf][crlf]",
+      "tcp_nodelay": true
+    }
+  ]
+}
