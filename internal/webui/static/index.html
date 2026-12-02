@@ -46,6 +46,7 @@
   th, td { text-align: left; padding: 8px 6px; border-bottom: 1px solid var(--border); }
   th { color: var(--muted); font-weight: 600; }
   .tbl-input { padding: 5px 7px; font-size: 0.82rem; }
+  .info-banner { background: var(--bg); border: 1px solid var(--border); border-radius: 8px; padding: 10px; font-size: 0.82rem; margin-top: 10px; line-height: 1.5; }
 </style>
 </head>
 <body>
@@ -59,7 +60,7 @@
     <button class="tab active" onclick="showTab('dash', this)">Dashboard & Log</button>
     <button class="tab" onclick="showTab('profiles', this)">Profil SSH & Payload</button>
     <button class="tab" onclick="showTab('clients', this)">Kontrol IP (Limit & Block)</button>
-    <button class="tab" onclick="showTab('domains', this)">Filter Domain</button>
+    <button class="tab" onclick="showTab('domains', this)">AdBlock & Filter Domain</button>
     <button class="tab" onclick="showTab('network', this)">Jaringan & DNS</button>
   </div>
 
@@ -192,22 +193,51 @@
     </div>
   </div>
 
-  <!-- TAB 4: FILTER DOMAIN -->
+  <!-- TAB 4: ADBLOCK GEOSITE & FILTER DOMAIN -->
   <div id="tab-domains" class="hidden">
     <div class="card">
-      <strong style="font-size:.95rem">Whitelist & Blacklist Domain (DNS Filter)</strong>
+      <strong style="font-size:.95rem">Geosite AdBlock Database (<code>geosite.dat</code>)</strong>
+      <div class="check-row">
+        <input id="cGeositeEnabled" type="checkbox">
+        <label style="margin:0">Aktifkan Pemblokiran Iklan Geosite</label>
+      </div>
+
+      <label>URL File <code>geosite.dat</code></label>
+      <input id="cGeositeURL" type="text">
+
+      <div class="row">
+        <div>
+          <label>Kategori Geosite (kosongkan = muat semua kategori)</label>
+          <input id="cGeositeCat" type="text" placeholder="contoh: oisd atau kosongkan">
+        </div>
+        <div>
+          <label>Auto-Update Setiap (Jam, 0 = Nonaktif)</label>
+          <input id="cGeositeHours" type="number" value="24">
+        </div>
+      </div>
+
+      <div id="geositeStatusBox" class="info-banner">Memuat status Geosite...</div>
+
+      <div class="btn-group">
+        <button class="btn-primary" onclick="saveDomainFilter()">Simpan Pengaturan Geosite & Filter</button>
+        <button class="btn-start" onclick="updateGeositeNow()">Update Geosite Sekarang</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <strong style="font-size:.95rem">Whitelist & Blacklist Domain Manual</strong>
       <p style="font-size:.78rem;color:var(--muted);margin:4px 0 10px">
-        Satu domain per baris (otomatis mencakup seluruh subdomainnya). Whitelist selalu diprioritaskan di atas Blacklist.
+        Satu domain per baris (mencakup seluruh subdomain). <b>Whitelist</b> selalu menang di atas Blacklist dan Geosite.
       </p>
 
       <div class="row">
         <div>
           <label>Domain Whitelist (Selalu Diizinkan)</label>
-          <textarea id="cDomainWhitelist" style="min-height:180px" placeholder="whatsapp.net&#10;bankbri.co.id"></textarea>
+          <textarea id="cDomainWhitelist" style="min-height:160px" placeholder="whatsapp.net&#10;bankbri.co.id"></textarea>
         </div>
         <div>
           <label>Domain Blacklist (Langsung Diblokir)</label>
-          <textarea id="cDomainBlacklist" style="min-height:180px" placeholder="doubleclick.net&#10;googlesyndication.com"></textarea>
+          <textarea id="cDomainBlacklist" style="min-height:160px" placeholder="doubleclick.net&#10;googlesyndication.com"></textarea>
         </div>
       </div>
 
@@ -275,6 +305,7 @@ function showTab(name, el) {
   document.querySelectorAll('.tab').forEach(b => b.classList.remove('active'));
   el.classList.add('active');
   if (name === 'clients') fetchClients();
+  if (name === 'domains') fetchGeositeStatus();
 }
 
 function fmtBytes(b) {
@@ -461,17 +492,56 @@ function quickAddIP(ip) {
   }
 }
 
-/* --- DOMAIN FILTER --- */
+/* --- GEOSITE & DOMAIN FILTER --- */
 function renderDomainFilter() {
+  document.getElementById('cGeositeEnabled').checked = !!cfg.geosite_enabled;
+  document.getElementById('cGeositeURL').value = cfg.geosite_url || '';
+  document.getElementById('cGeositeCat').value = cfg.geosite_category || '';
+  document.getElementById('cGeositeHours').value = cfg.geosite_update_hours ?? 24;
   document.getElementById('cDomainWhitelist').value = (cfg.domain_whitelist || []).join('\n');
   document.getElementById('cDomainBlacklist').value = (cfg.domain_blacklist || []).join('\n');
+  fetchGeositeStatus();
+}
+
+async function fetchGeositeStatus() {
+  try {
+    const res = await fetch('/api/geosite/status');
+    const st = await res.json();
+    const box = document.getElementById('geositeStatusBox');
+    let html = `<b>Status:</b> ${st.updating ? '<span style="color:var(--warn)">Sedang mengunduh...</span>' : (st.loaded ? '<span style="color:var(--success)">Aktif (' + st.rule_count.toLocaleString() + ' domain)</span>' : '<span style="color:var(--muted)">Belum dimuat</span>')}`;
+    if (st.categories && st.categories.length) {
+      html += `<br><b>Kategori di file:</b> <code>${st.categories.join(', ')}</code>`;
+    }
+    if (st.last_updated) {
+      html += `<br><b>Terakhir diperbarui:</b> ${st.last_updated} (${st.file_size_kb} KB)`;
+    }
+    if (st.last_error) {
+      html += `<br><span style="color:var(--danger)"><b>Error:</b> ${st.last_error}</span>`;
+    }
+    box.innerHTML = html;
+  } catch (e) {}
 }
 
 async function saveDomainFilter() {
+  cfg.geosite_enabled = document.getElementById('cGeositeEnabled').checked;
+  cfg.geosite_url = document.getElementById('cGeositeURL').value.trim();
+  cfg.geosite_category = document.getElementById('cGeositeCat').value.trim();
+  cfg.geosite_update_hours = parseInt(document.getElementById('cGeositeHours').value) || 0;
   cfg.domain_whitelist = document.getElementById('cDomainWhitelist').value.split('\n').map(s => s.trim()).filter(Boolean);
   cfg.domain_blacklist = document.getElementById('cDomainBlacklist').value.split('\n').map(s => s.trim()).filter(Boolean);
   await pushConfig();
-  alert('Whitelist & Blacklist domain tersimpan!');
+  setTimeout(fetchGeositeStatus, 500);
+  alert('Pengaturan Geosite & Filter Domain tersimpan!');
+}
+
+async function updateGeositeNow() {
+  await saveDomainFilter();
+  await fetch('/api/geosite/update', { method: 'POST' });
+  fetchGeositeStatus();
+  const poll = setInterval(async () => {
+    await fetchGeositeStatus();
+  }, 2000);
+  setTimeout(() => clearInterval(poll), 30000);
 }
 
 /* --- NETWORK --- */
