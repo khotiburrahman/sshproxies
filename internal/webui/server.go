@@ -9,6 +9,7 @@ import (
 
 	"github.com/khotiburrahman/sshproxies/internal/config"
 	"github.com/khotiburrahman/sshproxies/internal/dns"
+	"github.com/khotiburrahman/sshproxies/internal/firewall"
 	"github.com/khotiburrahman/sshproxies/internal/limiter"
 	"github.com/khotiburrahman/sshproxies/internal/logger"
 	"github.com/khotiburrahman/sshproxies/internal/sshclient"
@@ -23,15 +24,17 @@ type Server struct {
 	redirSrv  *sshclient.RedirServer
 	dnsSrv    *dns.Forwarder
 	limMgr    *limiter.Manager
+	fwMgr     *firewall.Manager
 }
 
-func NewServer(cfgMgr *config.Manager, tunnelMgr *sshclient.Manager, redirSrv *sshclient.RedirServer, dnsSrv *dns.Forwarder, limMgr *limiter.Manager) *Server {
+func NewServer(cfgMgr *config.Manager, tunnelMgr *sshclient.Manager, redirSrv *sshclient.RedirServer, dnsSrv *dns.Forwarder, limMgr *limiter.Manager, fwMgr *firewall.Manager) *Server {
 	return &Server{
 		cfgMgr:    cfgMgr,
 		tunnelMgr: tunnelMgr,
 		redirSrv:  redirSrv,
 		dnsSrv:    dnsSrv,
 		limMgr:    limMgr,
+		fwMgr:     fwMgr,
 	}
 }
 
@@ -131,8 +134,9 @@ func (s *Server) handleConfig(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
-		// Terapkan limit/block IP & domain filter secara real-time
+		// Terapkan limit/block IP di Go engine & iptables secara real-time
 		s.limMgr.SyncRules()
+		s.fwMgr.ApplyBlockedIPs(newCfg)
 		s.dnsSrv.ClearCache()
 
 		if oldCfg.GeositeEnabled != newCfg.GeositeEnabled ||
