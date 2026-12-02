@@ -48,11 +48,19 @@ type Config struct {
 	LanInterface       string    `json:"lan_interface"`
 	BypassIPs          []string  `json:"bypass_ips"`
 	IptablesScript     string    `json:"iptables_script"`
+	AutoStart          *bool     `json:"auto_start,omitempty"`
 	AutoReconnect      bool      `json:"auto_reconnect"`
 	ReconnectDelay     int       `json:"reconnect_delay"`
 	KeepaliveSec       int       `json:"keepalive_sec"`
 	ActiveProfile      string    `json:"active_profile"`
 	Profiles           []Profile `json:"profiles"`
+}
+
+func (c Config) IsAutoStart() bool {
+	if c.AutoStart == nil {
+		return true
+	}
+	return *c.AutoStart
 }
 
 type Manager struct {
@@ -84,10 +92,15 @@ func NewManager(path string) (*Manager, error) {
 	if m.cfg.GeositeURL == "" {
 		m.cfg.GeositeURL = "https://raw.githubusercontent.com/khotiburrahman/oisd_big_clash/refs/heads/main/geosite.dat"
 	}
+	if m.cfg.AutoStart == nil {
+		t := true
+		m.cfg.AutoStart = &t
+	}
 	return m, nil
 }
 
 func defaultConfig() Config {
+	autoStart := true
 	return Config{
 		WebPort:            8080,
 		RedirPort:          1081,
@@ -107,6 +120,7 @@ func defaultConfig() Config {
 		LanInterface:       "br-lan",
 		BypassIPs:          []string{},
 		IptablesScript:     "/etc/sshproxies/iptables.sh",
+		AutoStart:          &autoStart,
 		AutoReconnect:      true,
 		ReconnectDelay:     3,
 		KeepaliveSec:       5,
@@ -138,6 +152,10 @@ func (m *Manager) Get() Config {
 	cp.IPRules = append([]IPRule(nil), m.cfg.IPRules...)
 	cp.BypassIPs = append([]string(nil), m.cfg.BypassIPs...)
 	cp.Profiles = append([]Profile(nil), m.cfg.Profiles...)
+	if m.cfg.AutoStart != nil {
+		v := *m.cfg.AutoStart
+		cp.AutoStart = &v
+	}
 	return cp
 }
 
@@ -176,6 +194,10 @@ func (m *Manager) Save(newCfg Config) error {
 	}
 	if newCfg.GeositePath == "" {
 		newCfg.GeositePath = "/etc/sshproxies/geosite.dat"
+	}
+	if newCfg.AutoStart == nil {
+		t := true
+		newCfg.AutoStart = &t
 	}
 	if newCfg.DomainWhitelist == nil {
 		newCfg.DomainWhitelist = []string{}
