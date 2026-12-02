@@ -5,8 +5,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/username/sshproxies/internal/config"
-	"github.com/username/sshproxies/internal/logger"
+	"github.com/khotiburrahman/sshproxies/internal/config"
+	"github.com/khotiburrahman/sshproxies/internal/logger"
 )
 
 type Manager struct{}
