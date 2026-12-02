@@ -4,15 +4,32 @@ import (
 	"os/exec"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/khotiburrahman/sshproxies/internal/config"
 	"github.com/khotiburrahman/sshproxies/internal/logger"
 )
 
-type Manager struct{}
+type Manager struct {
+	mu          sync.Mutex
+	active      bool
+	lastSSHIP   string
+	lastProxyIP string
+}
 
 func NewManager() *Manager {
 	return &Manager{}
+}
+
+func blockedList(cfg config.Config) string {
+	var blocked []string
+	for _, r := range cfg.IPRules {
+		ip := strings.TrimSpace(r.IP)
+		if r.Blocked && ip != "" {
+			blocked = append(blocked, ip)
+		}
+	}
+	return strings.Join(blocked, ",")
 }
 
 func (m *Manager) Apply(cfg config.Config, sshIP, proxyIP string) {
@@ -20,7 +37,15 @@ func (m *Manager) Apply(cfg config.Config, sshIP, proxyIP string) {
 		return
 	}
 
+	m.mu.Lock()
+	m.active = true
+	m.lastSSHIP = sshIP
+	m.lastProxyIP = proxyIP
+	m.mu.Unlock()
+
 	bypass := strings.Join(cfg.BypassIPs, ",")
+	blocked := blockedList(cfg)
+
 	args := []string{
 		cfg.IptablesScript,
 		"start",
@@ -30,6 +55,7 @@ func (m *Manager) Apply(cfg config.Config, sshIP, proxyIP string) {
 		sshIP,
 		proxyIP,
 		bypass,
+		blocked,
 	}
 
 	out, err := exec.Command("/bin/sh", args...).CombinedOutput()
@@ -37,17 +63,50 @@ func (m *Manager) Apply(cfg config.Config, sshIP, proxyIP string) {
 		logger.Log("[IPTABLES] Gagal menerapkan aturan: %v | %s", err, strings.TrimSpace(string(out)))
 		return
 	}
-	logger.Log("[IPTABLES] Transparent proxy aktif (Redir:%d, DNS:%d, Bypass:%s)", cfg.RedirPort, cfg.DNSPort, bypass)
+	logger.Log("[IPTABLES] Transparent proxy aktif (Redir:%d, DNS:%d, Bypass:%s, Block:%s)", cfg.RedirPort, cfg.DNSPort, bypass, blocked)
 }
 
-func (m *Manager) Clear(cfg config.Config) {
+// ApplyBlockedIPs memperbarui daftar blokir IP di iptables secara real-time tanpa memutus koneksi klien lain
+func (m *Manager) ApplyBlockedIPs(cfg config.Config) {
 	if cfg.IptablesScript == "" {
 		return
 	}
-	out, err := exec.Command("/bin/sh", cfg.IptablesScript, "stop").CombinedOutput()
+
+	blocked := blockedList(cfg)
+	args := []string{
+		cfg.IptablesScript,
+		"block",
+		strconv.Itoa(cfg.RedirPort),
+		strconv.Itoa(cfg.DNSPort),
+		cfg.LanInterface,
+		"",
+		"",
+		"",
+		blocked,
+	}
+
+	out, err := exec.Command("/bin/sh", args...).CombinedOutput()
+	if err != nil {
+		logger.Log("[IPTABLES] Gagal memperbarui block IP: %v | %s", err, strings.TrimSpace(string(out)))
+		return
+	}
+	if blocked != "" {
+		logger.Log("[IPTABLES] Daftar block IP diperbarui: %s", blocked)
+	}
+}
+
+func (m *Manager) Clear(cfg config.Config) {
+	m.mu.Lock()
+	m.active = false
+	m.mu.Unlock()
+
+	if cfg.IptablesScript == "" {
+		return
+	}
+	out, err := exec.Command("/bin/sh", cfg.IptablesScript, "stop", strconv.Itoa(cfg.RedirPort), strconv.Itoa(cfg.DNSPort), cfg.LanInterface).CombinedOutput()
 	if err != nil {
 		logger.Log("[IPTABLES] Peringatan saat stop: %v | %s", err, strings.TrimSpace(string(out)))
 		return
 	}
-	logger.Log("[IPTABLES] Aturan transparent proxy dibersihkan.")
+	logger.Log("[IPTABLES] Aturan transparent proxy & block IP dibersihkan.")
 }
