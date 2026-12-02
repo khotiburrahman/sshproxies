@@ -10,11 +10,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/username/sshproxies/internal/config"
-	"github.com/username/sshproxies/internal/logger"
+	"github.com/khotiburrahman/sshproxies/internal/config"
+	"github.com/khotiburrahman/sshproxies/internal/logger"
 )
 
-const maxDrainBytes = 65536 // Batas maksimal drain header/body HTTP sebelum banner SSH
+const maxDrainBytes = 65536
 
 type bufferedConn struct {
 	net.Conn
@@ -95,8 +95,6 @@ func DialSSHWithPayload(ctx context.Context, prof config.Profile, timeout time.D
 	}, nil
 }
 
-// drainUntilSSHBanner membuang seluruh respons HTTP (200, 301, 302, dll)
-// hingga menemukan banner identifikasi "SSH-2.0-" atau "SSH-1.99-".
 func drainUntilSSHBanner(conn net.Conn, timeout time.Duration) (net.Conn, error) {
 	_ = conn.SetReadDeadline(time.Now().Add(timeout))
 	defer func() { _ = conn.SetReadDeadline(time.Time{}) }()
