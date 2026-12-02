@@ -12,6 +12,7 @@ import (
 
 	"github.com/khotiburrahman/sshproxies/internal/config"
 	"github.com/khotiburrahman/sshproxies/internal/logger"
+	"github.com/khotiburrahman/sshproxies/internal/netutil"
 )
 
 const maxDrainBytes = 65536
@@ -31,6 +32,13 @@ type DialResult struct {
 	ProxyIP  string
 }
 
+func newMarkedDialer(timeout time.Duration) net.Dialer {
+	return net.Dialer{
+		Timeout: timeout,
+		Control: netutil.SetSocketMark,
+	}
+}
+
 func DialSSHWithPayload(ctx context.Context, prof config.Profile, timeout time.Duration) (*DialResult, error) {
 	sshIP, err := resolveIPv4(ctx, prof.SSHHost)
 	if err != nil {
@@ -41,7 +49,7 @@ func DialSSHWithPayload(ctx context.Context, prof config.Profile, timeout time.D
 		target := net.JoinHostPort(sshIP, fmt.Sprintf("%d", prof.SSHPort))
 		logger.Log("[DIALER] Direct SSH menuju %s (%s)", prof.SSHHost, target)
 
-		d := net.Dialer{Timeout: timeout}
+		d := newMarkedDialer(timeout)
 		conn, err := d.DialContext(ctx, "tcp", target)
 		if err != nil {
 			return nil, classifyDialError("Server SSH", target, err)
@@ -60,7 +68,7 @@ func DialSSHWithPayload(ctx context.Context, prof config.Profile, timeout time.D
 	proxyAddr := net.JoinHostPort(proxyIP, fmt.Sprintf("%d", prof.ProxyPort))
 	logger.Log("[INJECTOR] Menghubungi Remote Proxy %s (%s)", prof.ProxyHost, proxyAddr)
 
-	d := net.Dialer{Timeout: timeout}
+	d := newMarkedDialer(timeout)
 	rawConn, err := d.DialContext(ctx, "tcp", proxyAddr)
 	if err != nil {
 		return nil, classifyDialError("Remote Proxy", proxyAddr, err)
@@ -181,7 +189,16 @@ func resolveIPv4(ctx context.Context, host string) (string, error) {
 	if ip := net.ParseIP(host); ip != nil {
 		return ip.String(), nil
 	}
-	ips, err := net.DefaultResolver.LookupIP(ctx, "ip4", host)
+
+	resolver := &net.Resolver{
+		PreferGo: true,
+		Dial: func(ctx context.Context, network, address string) (net.Conn, error) {
+			d := newMarkedDialer(6 * time.Second)
+			return d.DialContext(ctx, network, address)
+		},
+	}
+
+	ips, err := resolver.LookupIP(ctx, "ip4", host)
 	if err != nil || len(ips) == 0 {
 		if err != nil {
 			return "", err
