@@ -9,6 +9,7 @@ import (
 	"github.com/khotiburrahman/sshproxies/internal/config"
 	"github.com/khotiburrahman/sshproxies/internal/dns"
 	"github.com/khotiburrahman/sshproxies/internal/firewall"
+	"github.com/khotiburrahman/sshproxies/internal/limiter"
 	"github.com/khotiburrahman/sshproxies/internal/logger"
 	"github.com/khotiburrahman/sshproxies/internal/sshclient"
 	"github.com/khotiburrahman/sshproxies/internal/webui"
@@ -24,22 +25,21 @@ func main() {
 		os.Exit(1)
 	}
 
+	limMgr := limiter.NewManager(cfgMgr)
 	fwMgr := firewall.NewManager()
 	tunnelMgr := sshclient.NewManager(cfgMgr, fwMgr)
 
-	redirSrv := sshclient.NewRedirServer(cfgMgr, tunnelMgr)
+	redirSrv := sshclient.NewRedirServer(cfgMgr, tunnelMgr, limMgr)
 	if err := redirSrv.Start(); err != nil {
-		logger.Log("[FATAL] Gagal menjalankan Transparent Proxy listener: %v", err)
-		os.Exit(1)
+		logger.Log("[ERROR] Transparent Proxy listener gagal start (ganti port di UI): %v", err)
 	}
 
-	dnsSrv := dns.NewForwarder(cfgMgr, tunnelMgr)
+	dnsSrv := dns.NewForwarder(cfgMgr, tunnelMgr, limMgr)
 	if err := dnsSrv.Start(); err != nil {
-		logger.Log("[FATAL] Gagal menjalankan DNS Forwarder: %v", err)
-		os.Exit(1)
+		logger.Log("[ERROR] DNS Forwarder gagal start (ganti port di UI): %v", err)
 	}
 
-	webSrv := webui.NewServer(cfgMgr, tunnelMgr, redirSrv, dnsSrv)
+	webSrv := webui.NewServer(cfgMgr, tunnelMgr, redirSrv, dnsSrv, limMgr)
 	go func() {
 		if err := webSrv.Start(); err != nil {
 			logger.Log("[FATAL] Web UI berhenti: %v", err)
