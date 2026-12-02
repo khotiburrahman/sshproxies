@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/khotiburrahman/sshproxies/internal/config"
+	"github.com/khotiburrahman/sshproxies/internal/limiter"
 	"github.com/khotiburrahman/sshproxies/internal/logger"
 	"github.com/khotiburrahman/sshproxies/internal/sshclient"
 )
@@ -27,6 +28,7 @@ type cacheEntry struct {
 type Forwarder struct {
 	cfgMgr     *config.Manager
 	tunnelMgr  *sshclient.Manager
+	limMgr     *limiter.Manager
 	udpConn    *net.UDPConn
 	tcpLn      net.Listener
 	httpClient *http.Client
@@ -36,7 +38,7 @@ type Forwarder struct {
 	cache map[string]cacheEntry
 }
 
-func NewForwarder(cfgMgr *config.Manager, tunnelMgr *sshclient.Manager) *Forwarder {
+func NewForwarder(cfgMgr *config.Manager, tunnelMgr *sshclient.Manager, limMgr *limiter.Manager) *Forwarder {
 	tr := &http.Transport{
 		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
 			return tunnelMgr.Dial(network, addr)
@@ -54,6 +56,7 @@ func NewForwarder(cfgMgr *config.Manager, tunnelMgr *sshclient.Manager) *Forward
 	return &Forwarder{
 		cfgMgr:    cfgMgr,
 		tunnelMgr: tunnelMgr,
+		limMgr:    limMgr,
 		transport: tr,
 		httpClient: &http.Client{
 			Transport: tr,
@@ -84,7 +87,7 @@ func (f *Forwarder) Start() error {
 	}
 	f.tcpLn = tcpLn
 
-	logger.Log("[DNS] DNS Forwarder aktif pada UDP/TCP port %d (DoH & TCP via SSH)", port)
+	logger.Log("[DNS] DNS Forwarder aktif pada UDP/TCP port %d (DoH + Domain Filter)", port)
 
 	go f.serveUDP()
 	go f.serveTCP()
@@ -103,12 +106,21 @@ func (f *Forwarder) Stop() {
 	}
 }
 
+func (f *Forwarder) ClearCache() {
+	f.mu.Lock()
+	f.cache = make(map[string]cacheEntry)
+	f.mu.Unlock()
+}
+
 func (f *Forwarder) serveUDP() {
 	buf := make([]byte, 4096)
 	for {
 		n, clientAddr, err := f.udpConn.ReadFromUDP(buf)
 		if err != nil {
 			return
+		}
+		if clientAddr != nil && f.limMgr.IsBlocked(clientAddr.IP.String()) {
+			continue
 		}
 		query := append([]byte(nil), buf[:n]...)
 		go func() {
@@ -128,6 +140,11 @@ func (f *Forwarder) serveTCP() {
 		}
 		go func(c net.Conn) {
 			defer c.Close()
+			if host, _, err := net.SplitHostPort(c.RemoteAddr().String()); err == nil {
+				if f.limMgr.IsBlocked(host) {
+					return
+				}
+			}
 			_ = c.SetDeadline(time.Now().Add(10 * time.Second))
 
 			var lenBuf [2]byte
@@ -162,6 +179,13 @@ func (f *Forwarder) resolve(query []byte) ([]byte, error) {
 	}
 
 	cfg := f.cfgMgr.Get()
+	domain, qType, qEnd, ok := parseDNSQuestion(query)
+	if ok && domain != "" {
+		if !isWhitelisted(domain, cfg.DomainWhitelist) && isBlacklisted(domain, cfg.DomainBlacklist) {
+			return buildBlockedDNSResponse(query, qType, qEnd), nil
+		}
+	}
+
 	if f.transport.TLSClientConfig.InsecureSkipVerify != cfg.DoHInsecure {
 		f.transport.TLSClientConfig.InsecureSkipVerify = cfg.DoHInsecure
 		f.transport.CloseIdleConnections()
@@ -172,9 +196,9 @@ func (f *Forwarder) resolve(query []byte) ([]byte, error) {
 
 	if cfg.DNSCache {
 		f.mu.RLock()
-		entry, ok := f.cache[cacheKey]
+		entry, found := f.cache[cacheKey]
 		f.mu.RUnlock()
-		if ok && time.Now().Before(entry.expiresAt) {
+		if found && time.Now().Before(entry.expiresAt) {
 			out := append([]byte(nil), entry.resp...)
 			copy(out[:2], txID)
 			return out, nil
@@ -221,7 +245,104 @@ func (f *Forwarder) resolve(query []byte) ([]byte, error) {
 	return nil, lastErr
 }
 
-// queryDoH mengirim paket DNS RFC 8484 (application/dns-message) melalui jalur SSH
+func isWhitelisted(domain string, list []string) bool {
+	return matchDomainList(domain, list)
+}
+
+func isBlacklisted(domain string, list []string) bool {
+	return matchDomainList(domain, list)
+}
+
+func matchDomainList(domain string, list []string) bool {
+	d := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(domain)), ".")
+	for _, raw := range list {
+		rule := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(raw)), ".")
+		rule = strings.TrimPrefix(rule, "*.")
+		if rule == "" {
+			continue
+		}
+		if d == rule || strings.HasSuffix(d, "."+rule) {
+			return true
+		}
+	}
+	return false
+}
+
+func parseDNSQuestion(pkt []byte) (domain string, qType uint16, qEnd int, ok bool) {
+	if len(pkt) < 17 {
+		return "", 0, 0, false
+	}
+	qdCount := binary.BigEndian.Uint16(pkt[4:6])
+	if qdCount == 0 {
+		return "", 0, 0, false
+	}
+
+	idx := 12
+	var labels []string
+	for idx < len(pkt) {
+		l := int(pkt[idx])
+		if l == 0 {
+			idx++
+			break
+		}
+		if (l & 0xC0) != 0 {
+			return "", 0, 0, false
+		}
+		idx++
+		if idx+l > len(pkt) {
+			return "", 0, 0, false
+		}
+		labels = append(labels, string(pkt[idx:idx+l]))
+		idx += l
+	}
+
+	if idx+4 > len(pkt) {
+		return "", 0, 0, false
+	}
+	qType = binary.BigEndian.Uint16(pkt[idx : idx+2])
+	qEnd = idx + 4
+	return strings.Join(labels, "."), qType, qEnd, true
+}
+
+func buildBlockedDNSResponse(query []byte, qType uint16, qEnd int) []byte {
+	resp := make([]byte, 0, qEnd+32)
+	resp = append(resp, query[:qEnd]...)
+
+	// Header flags: QR=1, RD=1, RA=1, RCODE=0 (NOERROR)
+	resp[2] = 0x81
+	resp[3] = 0x80
+	// QDCOUNT = 1
+	resp[4], resp[5] = 0x00, 0x01
+	// NSCOUNT = 0, ARCOUNT = 0
+	resp[8], resp[9], resp[10], resp[11] = 0, 0, 0, 0
+
+	if qType == 1 { // IPv4 (A) -> 0.0.0.0
+		resp[6], resp[7] = 0x00, 0x01
+		resp = append(resp,
+			0xC0, 0x0C, // Name pointer ke offset 12
+			0x00, 0x01, // Type A
+			0x00, 0x01, // Class IN
+			0x00, 0x00, 0x00, 0x1E, // TTL 30s
+			0x00, 0x04, // RDLENGTH 4
+			0x00, 0x00, 0x00, 0x00, // 0.0.0.0
+		)
+	} else if qType == 28 { // IPv6 (AAAA) -> ::
+		resp[6], resp[7] = 0x00, 0x01
+		resp = append(resp,
+			0xC0, 0x0C,
+			0x00, 0x1C, // Type AAAA
+			0x00, 0x01, // Class IN
+			0x00, 0x00, 0x00, 0x1E,
+			0x00, 0x10, // RDLENGTH 16
+			0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+		)
+	} else {
+		// Tipe lain (HTTPS/SVCB/MX/dll) -> NODATA (0 answer)
+		resp[6], resp[7] = 0x00, 0x00
+	}
+	return resp
+}
+
 func (f *Forwarder) queryDoH(dohURL string, query, txID []byte) ([]byte, error) {
 	wireQuery := append([]byte(nil), query...)
 	wireQuery[0] = 0
@@ -260,7 +381,6 @@ func (f *Forwarder) queryDoH(dohURL string, query, txID []byte) ([]byte, error) 
 	return resp, nil
 }
 
-// queryOverSSH fallback untuk DNS TCP port 53 biasa di dalam jalur SSH
 func (f *Forwarder) queryOverSSH(dnsIP string, query, txID []byte) ([]byte, error) {
 	conn, err := f.tunnelMgr.Dial("tcp", net.JoinHostPort(dnsIP, "53"))
 	if err != nil {
