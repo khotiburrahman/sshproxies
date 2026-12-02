@@ -104,7 +104,6 @@ func (s *Server) handleConfig(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
-		// Restart listener jika port redir atau DNS berubah
 		if oldCfg.RedirPort != newCfg.RedirPort {
 			s.redirSrv.Stop()
 			_ = s.redirSrv.Start()
