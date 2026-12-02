@@ -148,8 +148,8 @@
       </div>
 
       <div class="row">
-        <div><label>Primary DNS (via SSH)</label><input id="cPrimDNS" type="text"></div>
-        <div><label>Secondary DNS (via SSH)</label><input id="cSecDNS" type="text"></div>
+        <div><label>Primary DNS (URL DoH / IP)</label><input id="cPrimDNS" type="text" placeholder="https://dns.adguard-dns.com/dns-query"></div>
+        <div><label>Secondary DNS (URL DoH / IP)</label><input id="cSecDNS" type="text" placeholder="https://94.140.15.15/dns-query"></div>
       </div>
 
       <div class="row">
@@ -166,6 +166,10 @@
       <div class="check-row">
         <input id="cDNSCache" type="checkbox">
         <label style="margin:0">Aktifkan RAM DNS Cache</label>
+      </div>
+      <div class="check-row">
+        <input id="cDoHInsecure" type="checkbox">
+        <label style="margin:0">Skip Verifikasi Sertifikat TLS DoH (aktifkan jika OpenWrt tanpa ca-bundle)</label>
       </div>
       <div class="check-row">
         <input id="cAutoReconn" type="checkbox">
@@ -300,21 +304,23 @@ function renderNetwork() {
   document.getElementById('cBypassIPs').value = (cfg.bypass_ips || []).join(',');
   document.getElementById('cIptablesScript').value = cfg.iptables_script;
   document.getElementById('cDNSCache').checked = cfg.dns_cache;
+  document.getElementById('cDoHInsecure').checked = cfg.doh_insecure;
   document.getElementById('cAutoReconn').checked = cfg.auto_reconnect;
 }
 
 async function saveNetworkConfig() {
   cfg.web_port = parseInt(document.getElementById('cWebPort').value) || 8080;
   cfg.redir_port = parseInt(document.getElementById('cRedirPort').value) || 1081;
-  cfg.dns_port = parseInt(document.getElementById('cDNSPort').value) || 5353;
+  cfg.dns_port = parseInt(document.getElementById('cDNSPort').value) || 5354;
   cfg.lan_interface = document.getElementById('cLanIface').value.trim() || 'br-lan';
   cfg.primary_dns = document.getElementById('cPrimDNS').value.trim();
   cfg.secondary_dns = document.getElementById('cSecDNS').value.trim();
   cfg.reconnect_delay = parseInt(document.getElementById('cReconnDelay').value) || 3;
-  cfg.keepalive_sec = parseInt(document.getElementById('cKeepalive').value) || 10;
+  cfg.keepalive_sec = parseInt(document.getElementById('cKeepalive').value) || 5;
   cfg.bypass_ips = document.getElementById('cBypassIPs').value.split(',').map(s => s.trim()).filter(Boolean);
   cfg.iptables_script = document.getElementById('cIptablesScript').value.trim();
   cfg.dns_cache = document.getElementById('cDNSCache').checked;
+  cfg.doh_insecure = document.getElementById('cDoHInsecure').checked;
   cfg.auto_reconnect = document.getElementById('cAutoReconn').checked;
   await pushConfig();
   alert('Pengaturan jaringan tersimpan!');
