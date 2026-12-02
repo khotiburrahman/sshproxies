@@ -9,9 +9,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/username/sshproxies/internal/config"
-	"github.com/username/sshproxies/internal/logger"
-	"github.com/username/sshproxies/internal/sshclient"
+	"github.com/khotiburrahman/sshproxies/internal/config"
+	"github.com/khotiburrahman/sshproxies/internal/logger"
+	"github.com/khotiburrahman/sshproxies/internal/sshclient"
 )
 
 type cacheEntry struct {
@@ -177,7 +177,6 @@ func (f *Forwarder) resolve(query []byte) ([]byte, error) {
 	return nil, lastErr
 }
 
-// queryOverSSH mengirim paket DNS melalui protokol DNS-over-TCP di dalam jalur SSH
 func (f *Forwarder) queryOverSSH(dnsIP string, query []byte) ([]byte, error) {
 	conn, err := f.tunnelMgr.Dial("tcp", net.JoinHostPort(dnsIP, "53"))
 	if err != nil {
