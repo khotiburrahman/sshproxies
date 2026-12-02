@@ -9,6 +9,7 @@ import (
 
 	"github.com/khotiburrahman/sshproxies/internal/config"
 	"github.com/khotiburrahman/sshproxies/internal/dns"
+	"github.com/khotiburrahman/sshproxies/internal/limiter"
 	"github.com/khotiburrahman/sshproxies/internal/logger"
 	"github.com/khotiburrahman/sshproxies/internal/sshclient"
 )
@@ -21,14 +22,16 @@ type Server struct {
 	tunnelMgr *sshclient.Manager
 	redirSrv  *sshclient.RedirServer
 	dnsSrv    *dns.Forwarder
+	limMgr    *limiter.Manager
 }
 
-func NewServer(cfgMgr *config.Manager, tunnelMgr *sshclient.Manager, redirSrv *sshclient.RedirServer, dnsSrv *dns.Forwarder) *Server {
+func NewServer(cfgMgr *config.Manager, tunnelMgr *sshclient.Manager, redirSrv *sshclient.RedirServer, dnsSrv *dns.Forwarder, limMgr *limiter.Manager) *Server {
 	return &Server{
 		cfgMgr:    cfgMgr,
 		tunnelMgr: tunnelMgr,
 		redirSrv:  redirSrv,
 		dnsSrv:    dnsSrv,
+		limMgr:    limMgr,
 	}
 }
 
@@ -41,6 +44,7 @@ func (s *Server) Start() error {
 	mux := http.NewServeMux()
 	mux.Handle("/", http.FileServer(http.FS(sub)))
 	mux.HandleFunc("/api/status", s.handleStatus)
+	mux.HandleFunc("/api/clients", s.handleClients)
 	mux.HandleFunc("/api/control", s.handleControl)
 	mux.HandleFunc("/api/config", s.handleConfig)
 	mux.HandleFunc("/api/logs", s.handleLogs)
@@ -52,6 +56,11 @@ func (s *Server) Start() error {
 func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(s.tunnelMgr.GetStatus())
+}
+
+func (s *Server) handleClients(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(s.limMgr.GetClientStats())
 }
 
 func (s *Server) handleControl(w http.ResponseWriter, r *http.Request) {
@@ -104,6 +113,10 @@ func (s *Server) handleConfig(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
+		// Terapkan limit/block IP & domain filter secara real-time
+		s.limMgr.SyncRules()
+		s.dnsSrv.ClearCache()
+
 		if oldCfg.RedirPort != newCfg.RedirPort {
 			s.redirSrv.Stop()
 			_ = s.redirSrv.Start()
@@ -113,7 +126,7 @@ func (s *Server) handleConfig(w http.ResponseWriter, r *http.Request) {
 			_ = s.dnsSrv.Start()
 		}
 
-		logger.Log("[CONFIG] Pengaturan berhasil disimpan ke config.json")
+		logger.Log("[CONFIG] Pengaturan disimpan & aturan IP/Domain diterapkan real-time.")
 		_ = json.NewEncoder(w).Encode(map[string]string{"status": "saved"})
 		return
 	}
