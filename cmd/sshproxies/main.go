@@ -25,9 +25,13 @@ func main() {
 		os.Exit(1)
 	}
 
+	cfg := cfgMgr.Get()
 	limMgr := limiter.NewManager(cfgMgr)
 	fwMgr := firewall.NewManager()
 	tunnelMgr := sshclient.NewManager(cfgMgr, fwMgr)
+
+	// Terapkan daftar blokir IP sejak awal layanan berjalan
+	fwMgr.ApplyBlockedIPs(cfg)
 
 	redirSrv := sshclient.NewRedirServer(cfgMgr, tunnelMgr, limMgr)
 	if err := redirSrv.Start(); err != nil {
@@ -39,7 +43,7 @@ func main() {
 		logger.Log("[ERROR] DNS Forwarder gagal start (ganti port di UI): %v", err)
 	}
 
-	webSrv := webui.NewServer(cfgMgr, tunnelMgr, redirSrv, dnsSrv, limMgr)
+	webSrv := webui.NewServer(cfgMgr, tunnelMgr, redirSrv, dnsSrv, limMgr, fwMgr)
 	go func() {
 		if err := webSrv.Start(); err != nil {
 			logger.Log("[FATAL] Web UI berhenti: %v", err)
@@ -47,7 +51,12 @@ func main() {
 		}
 	}()
 
-	logger.Log("[SYSTEM] sshproxies siap. Web UI berjalan di port %d", cfgMgr.Get().WebPort)
+	logger.Log("[SYSTEM] sshproxies siap. Web UI berjalan di port %d", cfg.WebPort)
+
+	if cfg.IsAutoStart() {
+		logger.Log("[SYSTEM] Auto-start aktif, memulai koneksi SSH...")
+		tunnelMgr.Start()
+	}
 
 	sigCh := make(chan os.Signal, 1)
 	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
