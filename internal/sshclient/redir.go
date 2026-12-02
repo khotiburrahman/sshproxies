@@ -9,8 +9,8 @@ import (
 	"syscall"
 	"unsafe"
 
-	"github.com/username/sshproxies/internal/config"
-	"github.com/username/sshproxies/internal/logger"
+	"github.com/khotiburrahman/sshproxies/internal/config"
+	"github.com/khotiburrahman/sshproxies/internal/logger"
 )
 
 const soOriginalDst = 80
@@ -76,14 +76,12 @@ func (r *RedirServer) handleConn(clientConn net.Conn) {
 	var wg sync.WaitGroup
 	wg.Add(2)
 
-	// Upload (Client -> SSH)
 	go func() {
 		defer wg.Done()
 		n, _ := io.Copy(remoteConn, clientConn)
 		r.tunnelMgr.TxBytes.Add(uint64(n))
 	}()
 
-	// Download (SSH -> Client)
 	go func() {
 		defer wg.Done()
 		n, _ := io.Copy(clientConn, remoteConn)
