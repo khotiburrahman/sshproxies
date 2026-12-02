@@ -1,15 +1,16 @@
 package sshclient
 
 import (
+	"context"
 	"encoding/binary"
 	"fmt"
-	"io"
 	"net"
 	"sync"
 	"syscall"
 	"unsafe"
 
 	"github.com/khotiburrahman/sshproxies/internal/config"
+	"github.com/khotiburrahman/sshproxies/internal/limiter"
 	"github.com/khotiburrahman/sshproxies/internal/logger"
 )
 
@@ -25,11 +26,16 @@ type sockaddrIn struct {
 type RedirServer struct {
 	cfgMgr    *config.Manager
 	tunnelMgr *Manager
+	limMgr    *limiter.Manager
 	ln        net.Listener
 }
 
-func NewRedirServer(cfgMgr *config.Manager, tunnelMgr *Manager) *RedirServer {
-	return &RedirServer{cfgMgr: cfgMgr, tunnelMgr: tunnelMgr}
+func NewRedirServer(cfgMgr *config.Manager, tunnelMgr *Manager, limMgr *limiter.Manager) *RedirServer {
+	return &RedirServer{
+		cfgMgr:    cfgMgr,
+		tunnelMgr: tunnelMgr,
+		limMgr:    limMgr,
+	}
 }
 
 func (r *RedirServer) Start() error {
@@ -62,6 +68,12 @@ func (r *RedirServer) Stop() {
 func (r *RedirServer) handleConn(clientConn net.Conn) {
 	defer clientConn.Close()
 
+	clientIP := extractIP(clientConn.RemoteAddr())
+	if !r.limMgr.RegisterConn(clientIP, clientConn) {
+		return
+	}
+	defer r.limMgr.UnregisterConn(clientIP, clientConn)
+
 	origDst, err := getOriginalDst(clientConn)
 	if err != nil {
 		return
@@ -73,22 +85,40 @@ func (r *RedirServer) handleConn(clientConn net.Conn) {
 	}
 	defer remoteConn.Close()
 
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
 	var wg sync.WaitGroup
 	wg.Add(2)
 
+	// Upload (Client -> SSH) dengan limit real-time
 	go func() {
 		defer wg.Done()
-		n, _ := io.Copy(remoteConn, clientConn)
+		defer cancel()
+		n, _ := r.limMgr.CopyWithLimit(ctx, remoteConn, clientConn, clientIP, false)
 		r.tunnelMgr.TxBytes.Add(uint64(n))
 	}()
 
+	// Download (SSH -> Client) dengan limit real-time
 	go func() {
 		defer wg.Done()
-		n, _ := io.Copy(clientConn, remoteConn)
+		defer cancel()
+		n, _ := r.limMgr.CopyWithLimit(ctx, clientConn, remoteConn, clientIP, true)
 		r.tunnelMgr.RxBytes.Add(uint64(n))
 	}()
 
 	wg.Wait()
+}
+
+func extractIP(addr net.Addr) string {
+	if addr == nil {
+		return ""
+	}
+	host, _, err := net.SplitHostPort(addr.String())
+	if err != nil {
+		return addr.String()
+	}
+	return host
 }
 
 func getOriginalDst(conn net.Conn) (string, error) {
