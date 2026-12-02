@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"sort"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -16,6 +17,8 @@ var (
 	ErrIPBlocked = errors.New("IP internal diblokir oleh aturan limiter")
 )
 
+// tokenBucket membagikan jatah bandwidth secara ketat per IP (akumulasi hutang token),
+// sehingga seluruh koneksi paralel dari satu IP tetap terkunci pada total limit yang ditentukan.
 type tokenBucket struct {
 	rateBps atomic.Int64 // bytes per second (0 = unlimited)
 
@@ -31,11 +34,25 @@ func newTokenBucket(kbps int) *tokenBucket {
 }
 
 func (tb *tokenBucket) SetKBps(kbps int) {
+	tb.mu.Lock()
+	defer tb.mu.Unlock()
+
 	if kbps <= 0 {
 		tb.rateBps.Store(0)
+		tb.tokens = 0
+		tb.last = time.Now()
 		return
 	}
-	tb.rateBps.Store(int64(kbps) * 1024)
+
+	newRate := int64(kbps) * 1024
+	tb.rateBps.Store(newRate)
+	maxBurst := float64(newRate) * 0.5
+	if tb.tokens > maxBurst {
+		tb.tokens = maxBurst
+	}
+	if tb.last.IsZero() {
+		tb.last = time.Now()
+	}
 }
 
 func (tb *tokenBucket) Wait(ctx context.Context, n int) error {
@@ -46,27 +63,30 @@ func (tb *tokenBucket) Wait(ctx context.Context, n int) error {
 
 	tb.mu.Lock()
 	now := time.Now()
+	if tb.last.IsZero() {
+		tb.last = now
+	}
 	elapsed := now.Sub(tb.last).Seconds()
 	if elapsed > 0 {
 		tb.tokens += elapsed * float64(rate)
-		maxBurst := float64(rate) // maksimal burst 1 detik
+		maxBurst := float64(rate) * 0.5
+		if maxBurst < 8192 {
+			maxBurst = 8192
+		}
 		if tb.tokens > maxBurst {
 			tb.tokens = maxBurst
 		}
 		tb.last = now
 	}
 
-	need := float64(n)
-	if tb.tokens >= need {
-		tb.tokens -= need
+	tb.tokens -= float64(n)
+	if tb.tokens >= 0 {
 		tb.mu.Unlock()
 		return nil
 	}
 
-	deficit := need - tb.tokens
+	deficit := -tb.tokens
 	waitDur := time.Duration((deficit / float64(rate)) * float64(time.Second))
-	tb.tokens = 0
-	tb.last = now.Add(waitDur)
 	tb.mu.Unlock()
 
 	if waitDur <= 0 {
@@ -78,6 +98,10 @@ func (tb *tokenBucket) Wait(ctx context.Context, n int) error {
 
 	select {
 	case <-ctx.Done():
+		// Kembalikan token yang tidak jadi dipakai jika koneksi batal
+		tb.mu.Lock()
+		tb.tokens += float64(n)
+		tb.mu.Unlock()
 		return ctx.Err()
 	case <-timer.C:
 		return nil
@@ -148,7 +172,7 @@ func (m *Manager) SyncRules() {
 		ent.dlBucket.SetKBps(rule.DownloadKBps)
 		ent.ulBucket.SetKBps(rule.UploadKBps)
 
-		// Jika IP baru saja diblokir, putuskan seluruh koneksi TCP-nya seketika
+		// Jika IP diblokir, putuskan seluruh koneksi TCP aktif seketika
 		if ent.blocked {
 			for c := range ent.activeConns {
 				_ = c.Close()
@@ -237,10 +261,10 @@ func (m *Manager) UnregisterConn(ip string, conn net.Conn) {
 	}
 }
 
-// CopyWithLimit menyalin data antar socket sambil menerapkan limit bandwidth real-time
+// CopyWithLimit menyalin data antar socket sambil menerapkan limit bandwidth per IP
 func (m *Manager) CopyWithLimit(ctx context.Context, dst io.Writer, src io.Reader, clientIP string, isDownload bool) (int64, error) {
 	ent := m.getOrCreate(clientIP)
-	buf := make([]byte, 8192)
+	buf := make([]byte, 4096)
 	var total int64
 
 	for {
@@ -325,6 +349,10 @@ func (m *Manager) GetClientStats() []ClientStat {
 			UploadKBps:   r.UploadKBps,
 		})
 	}
+
+	sort.Slice(stats, func(i, j int) bool {
+		return stats[i].IP < stats[j].IP
+	})
 
 	return stats
 }
