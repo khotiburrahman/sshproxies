@@ -30,24 +30,29 @@ type IPRule struct {
 }
 
 type Config struct {
-	WebPort         int       `json:"web_port"`
-	RedirPort       int       `json:"redir_port"`
-	DNSPort         int       `json:"dns_port"`
-	PrimaryDNS      string    `json:"primary_dns"`
-	SecondaryDNS    string    `json:"secondary_dns"`
-	DNSCache        bool      `json:"dns_cache"`
-	DoHInsecure     bool      `json:"doh_insecure"`
-	DomainWhitelist []string  `json:"domain_whitelist"`
-	DomainBlacklist []string  `json:"domain_blacklist"`
-	IPRules         []IPRule  `json:"ip_rules"`
-	LanInterface    string    `json:"lan_interface"`
-	BypassIPs       []string  `json:"bypass_ips"`
-	IptablesScript  string    `json:"iptables_script"`
-	AutoReconnect   bool      `json:"auto_reconnect"`
-	ReconnectDelay  int       `json:"reconnect_delay"`
-	KeepaliveSec    int       `json:"keepalive_sec"`
-	ActiveProfile   string    `json:"active_profile"`
-	Profiles        []Profile `json:"profiles"`
+	WebPort            int       `json:"web_port"`
+	RedirPort          int       `json:"redir_port"`
+	DNSPort            int       `json:"dns_port"`
+	PrimaryDNS         string    `json:"primary_dns"`
+	SecondaryDNS       string    `json:"secondary_dns"`
+	DNSCache           bool      `json:"dns_cache"`
+	DoHInsecure        bool      `json:"doh_insecure"`
+	GeositeEnabled     bool      `json:"geosite_enabled"`
+	GeositeURL         string    `json:"geosite_url"`
+	GeositePath        string    `json:"geosite_path"`
+	GeositeCategory    string    `json:"geosite_category"`
+	GeositeUpdateHours int       `json:"geosite_update_hours"`
+	DomainWhitelist    []string  `json:"domain_whitelist"`
+	DomainBlacklist    []string  `json:"domain_blacklist"`
+	IPRules            []IPRule  `json:"ip_rules"`
+	LanInterface       string    `json:"lan_interface"`
+	BypassIPs          []string  `json:"bypass_ips"`
+	IptablesScript     string    `json:"iptables_script"`
+	AutoReconnect      bool      `json:"auto_reconnect"`
+	ReconnectDelay     int       `json:"reconnect_delay"`
+	KeepaliveSec       int       `json:"keepalive_sec"`
+	ActiveProfile      string    `json:"active_profile"`
+	Profiles           []Profile `json:"profiles"`
 }
 
 type Manager struct {
@@ -73,28 +78,39 @@ func NewManager(path string) (*Manager, error) {
 	if err := json.Unmarshal(raw, &m.cfg); err != nil {
 		return nil, err
 	}
+	if m.cfg.GeositePath == "" {
+		m.cfg.GeositePath = "/etc/sshproxies/geosite.dat"
+	}
+	if m.cfg.GeositeURL == "" {
+		m.cfg.GeositeURL = "https://raw.githubusercontent.com/khotiburrahman/oisd_big_clash/refs/heads/main/geosite.dat"
+	}
 	return m, nil
 }
 
 func defaultConfig() Config {
 	return Config{
-		WebPort:         8080,
-		RedirPort:       1081,
-		DNSPort:         5354,
-		PrimaryDNS:      "https://dns.adguard-dns.com/dns-query",
-		SecondaryDNS:    "https://94.140.15.15/dns-query",
-		DNSCache:        true,
-		DoHInsecure:     false,
-		DomainWhitelist: []string{},
-		DomainBlacklist: []string{"doubleclick.net", "googlesyndication.com"},
-		IPRules:         []IPRule{},
-		LanInterface:    "br-lan",
-		BypassIPs:       []string{},
-		IptablesScript:  "/etc/sshproxies/iptables.sh",
-		AutoReconnect:   true,
-		ReconnectDelay:  3,
-		KeepaliveSec:    5,
-		ActiveProfile:   "default-1",
+		WebPort:            8080,
+		RedirPort:          1081,
+		DNSPort:            5354,
+		PrimaryDNS:         "https://dns.adguard-dns.com/dns-query",
+		SecondaryDNS:       "https://94.140.15.15/dns-query",
+		DNSCache:           true,
+		DoHInsecure:        false,
+		GeositeEnabled:     true,
+		GeositeURL:         "https://raw.githubusercontent.com/khotiburrahman/oisd_big_clash/refs/heads/main/geosite.dat",
+		GeositePath:        "/etc/sshproxies/geosite.dat",
+		GeositeCategory:    "",
+		GeositeUpdateHours: 24,
+		DomainWhitelist:    []string{},
+		DomainBlacklist:    []string{"doubleclick.net", "googlesyndication.com"},
+		IPRules:            []IPRule{},
+		LanInterface:       "br-lan",
+		BypassIPs:          []string{},
+		IptablesScript:     "/etc/sshproxies/iptables.sh",
+		AutoReconnect:      true,
+		ReconnectDelay:     3,
+		KeepaliveSec:       5,
+		ActiveProfile:      "default-1",
 		Profiles: []Profile{
 			{
 				ID:         "default-1",
@@ -157,6 +173,9 @@ func (m *Manager) Save(newCfg Config) error {
 	}
 	if newCfg.KeepaliveSec <= 0 {
 		newCfg.KeepaliveSec = 5
+	}
+	if newCfg.GeositePath == "" {
+		newCfg.GeositePath = "/etc/sshproxies/geosite.dat"
 	}
 	if newCfg.DomainWhitelist == nil {
 		newCfg.DomainWhitelist = []string{}
