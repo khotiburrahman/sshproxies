@@ -1,16 +1,17 @@
 {
   "web_port": 8080,
   "redir_port": 1081,
-  "dns_port": 5353,
-  "primary_dns": "94.140.14.14",
-  "secondary_dns": "94.140.15.15",
+  "dns_port": 5354,
+  "primary_dns": "https://dns.adguard-dns.com/dns-query",
+  "secondary_dns": "https://94.140.15.15/dns-query",
   "dns_cache": true,
+  "doh_insecure": false,
   "lan_interface": "br-lan",
   "bypass_ips": [],
   "iptables_script": "/etc/sshproxies/iptables.sh",
   "auto_reconnect": true,
   "reconnect_delay": 3,
-  "keepalive_sec": 10,
+  "keepalive_sec": 5,
   "active_profile": "default-1",
   "profiles": [
     {
