@@ -44,6 +44,8 @@ func newMarkedDialer(timeout time.Duration) net.Dialer {
 	}
 }
 
+// DialSSHWithPayload menangani koneksi SSH Direct maupun SSH + HTTP Custom Payload.
+// Tidak ada perubahan pada fungsi ini sehingga perilaku SSH tetap identik.
 func DialSSHWithPayload(ctx context.Context, prof config.Profile, timeout time.Duration) (*DialResult, error) {
 	sshIP, err := resolveIPv4(ctx, prof.SSHHost)
 	if err != nil {
@@ -108,10 +110,11 @@ func DialSSHWithPayload(ctx context.Context, prof config.Profile, timeout time.D
 	}, nil
 }
 
-// DialWebSocketWithPayload membuka koneksi TCP ber-mark 0x162 ke Remote Proxy / Edge CDN.
-// Untuk mode TLS, koneksi dibungkus crypto/tls (SNI + ALPN http/1.1) sebelum WS Upgrade.
-// Untuk mode Non-TLS, mendukung pengiriman split payload Blok 1 dan drain bersih respons HTTP/1.1 301
-// sebelum handshake Upgrade: websocket hingga menerima HTTP/1.1 101 Switching Protocols.
+// DialWebSocketWithPayload membuka koneksi TCP ber-mark 0x162 ke Remote Proxy / Edge CDN
+// khusus untuk mode VLESS dan Trojan (WebSocket Non-TLS maupun TLS).
+// Untuk Non-TLS dengan split payload, semua blok dikirim secara pipelined (beruntun)
+// sebelum server sempat memutus koneksi, lalu respons HTTP (301/200) di-drain berantai
+// sampai status HTTP/1.1 101 Switching Protocols tercapai.
 func DialWebSocketWithPayload(ctx context.Context, prof config.Profile, timeout time.Duration) (*DialResult, error) {
 	serverIP, err := resolveIPv4(ctx, prof.SSHHost)
 	if err != nil {
@@ -188,81 +191,60 @@ func DialWebSocketWithPayload(ctx context.Context, prof config.Profile, timeout 
 		streamConn = tlsConn
 	}
 
-	br := bufio.NewReaderSize(streamConn, 8192)
-	var chunks [][]byte
-	if !isTLS && strings.TrimSpace(prof.Payload) != "" {
-		chunks = BuildPayloadChunks(prof.Payload, prof.SSHHost, prof.SSHPort, wsHost, wsPath)
-	}
-
-	// Tahap 1 (Non-TLS): Kirim split payload Blok 1 (jika ada) & drain bersih respons HTTP/1.1 301
-	if !isTLS && len(chunks) > 0 {
-		_ = streamConn.SetWriteDeadline(time.Now().Add(timeout))
-		_, err := streamConn.Write(chunks[0])
-		_ = streamConn.SetWriteDeadline(time.Time{})
-		if err != nil {
-			streamConn.Close()
-			return nil, classifyDialError("Kirim Split Payload Blok 1", targetAddr, err)
-		}
-
-		statusCode, statusLine, drainedBytes, err := drainHTTPResponse(br, streamConn, timeout)
-		if err != nil {
-			streamConn.Close()
-			return nil, err
-		}
-
-		if statusCode == 101 {
-			logger.Log("[WS-INJECTOR] Upgrade 101 langsung tercapai pada Blok 1 (%s)", statusLine)
-			return &DialResult{
-				Conn:     &bufferedConn{Conn: streamConn, r: br},
-				ServerIP: serverIP,
-				ProxyIP:  proxyIP,
-			}, nil
-		}
-
-		logger.Log("[WS-INJECTOR] Blok 1 menerima '%s' (body %d byte di-drain bersih)", statusLine, drainedBytes)
-	}
-
-	// Tahap 2: Kirim handshake HTTP Upgrade: websocket
-	var upgradeReq []byte
-	if len(chunks) > 1 && bytes.Contains(bytes.ToLower(chunks[1]), []byte("upgrade: websocket")) {
-		upgradeReq = chunks[1]
-	} else {
-		var keyBytes [16]byte
-		if _, err := rand.Read(keyBytes[:]); err != nil {
-			streamConn.Close()
-			return nil, err
-		}
-		secKey := base64.StdEncoding.EncodeToString(keyBytes[:])
-
-		reqStr := fmt.Sprintf(
-			"GET %s HTTP/1.1\r\n"+
-				"Host: %s\r\n"+
-				"Upgrade: websocket\r\n"+
-				"Connection: Upgrade\r\n"+
-				"Sec-WebSocket-Key: %s\r\n"+
-				"Sec-WebSocket-Version: 13\r\n"+
-				"User-Agent: Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36\r\n\r\n",
-			wsPath, wsHost, secKey,
-		)
-		upgradeReq = []byte(reqStr)
-	}
-
-	_ = streamConn.SetWriteDeadline(time.Now().Add(timeout))
-	_, err = streamConn.Write(upgradeReq)
-	_ = streamConn.SetWriteDeadline(time.Time{})
-	if err != nil {
-		streamConn.Close()
-		return nil, classifyDialError("Kirim Handshake WebSocket", targetAddr, err)
-	}
-
-	statusCode, statusLine, _, err := drainHTTPResponse(br, streamConn, timeout)
-	if err != nil {
+	// Buat request standar Upgrade: websocket
+	var keyBytes [16]byte
+	if _, err := rand.Read(keyBytes[:]); err != nil {
 		streamConn.Close()
 		return nil, err
 	}
-	if statusCode != 101 {
+	secKey := base64.StdEncoding.EncodeToString(keyBytes[:])
+
+	defaultUpgradeReq := []byte(fmt.Sprintf(
+		"GET %s HTTP/1.1\r\n"+
+			"Host: %s\r\n"+
+			"Upgrade: websocket\r\n"+
+			"Connection: Upgrade\r\n"+
+			"Sec-WebSocket-Key: %s\r\n"+
+			"Sec-WebSocket-Version: 13\r\n"+
+			"User-Agent: Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36\r\n\r\n",
+		wsPath, wsHost, secKey,
+	))
+
+	var writeChunks [][]byte
+	if !isTLS && strings.TrimSpace(prof.Payload) != "" {
+		chunks := BuildPayloadChunks(prof.Payload, prof.SSHHost, prof.SSHPort, wsHost, wsPath)
+		hasUpgrade := false
+		for _, c := range chunks {
+			if bytes.Contains(bytes.ToLower(c), []byte("upgrade: websocket")) {
+				hasUpgrade = true
+			}
+			writeChunks = append(writeChunks, c)
+		}
+		if !hasUpgrade {
+			writeChunks = append(writeChunks, defaultUpgradeReq)
+		}
+	} else {
+		writeChunks = [][]byte{defaultUpgradeReq}
+	}
+
+	// Kirim semua blok payload secara beruntun (pipelining) sebelum server sempat memutus koneksi
+	_ = streamConn.SetWriteDeadline(time.Now().Add(timeout))
+	for i, chunk := range writeChunks {
+		if _, err := streamConn.Write(chunk); err != nil {
+			_ = streamConn.SetWriteDeadline(time.Time{})
+			streamConn.Close()
+			return nil, classifyDialError("Kirim Payload WebSocket", targetAddr, err)
+		}
+		if i < len(writeChunks)-1 {
+			time.Sleep(50 * time.Millisecond)
+		}
+	}
+	_ = streamConn.SetWriteDeadline(time.Time{})
+
+	br := bufio.NewReaderSize(streamConn, 8192)
+	if err := drainUntilWebSocket101(br, streamConn, timeout); err != nil {
 		streamConn.Close()
-		return nil, fmt.Errorf("[WS-INJECTOR] Handshake WebSocket gagal: server membalas '%s' (harus 101 Switching Protocols)", statusLine)
+		return nil, err
 	}
 
 	return &DialResult{
@@ -270,6 +252,22 @@ func DialWebSocketWithPayload(ctx context.Context, prof config.Profile, timeout 
 		ServerIP: serverIP,
 		ProxyIP:  proxyIP,
 	}, nil
+}
+
+// drainUntilWebSocket101 membaca berantai satu atau lebih respons HTTP (seperti 301/200 dari Blok 1)
+// sampai menemukan respons HTTP/1.1 101 Switching Protocols untuk memulai frame WebSocket.
+func drainUntilWebSocket101(br *bufio.Reader, conn net.Conn, timeout time.Duration) error {
+	for attempt := 0; attempt < 5; attempt++ {
+		statusCode, statusLine, drainedBytes, err := drainHTTPResponse(br, conn, timeout)
+		if err != nil {
+			return err
+		}
+		if statusCode == 101 {
+			return nil
+		}
+		logger.Log("[WS-INJECTOR] Melewati respons awal '%s' (%d byte), menunggu 101...", statusLine, drainedBytes)
+	}
+	return errors.New("[WS-INJECTOR] Gagal mendapatkan 101 Switching Protocols setelah 5 respons HTTP")
 }
 
 // drainHTTPResponse membaca status line, seluruh header HTTP hingga CRLF kosong,
