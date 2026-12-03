@@ -7,9 +7,21 @@ import (
 )
 
 // BuildPayloadChunks menerjemahkan tag payload menjadi potongan byte siap kirim.
-func BuildPayloadChunks(template, sshHost string, sshPort int) [][]byte {
+func BuildPayloadChunks(template, sshHost string, sshPort int, extraVars ...string) [][]byte {
 	if strings.TrimSpace(template) == "" {
 		template = "CONNECT [host_port] HTTP/1.1[crlf]Host: [host][crlf][crlf]"
+	}
+
+	wsHost := sshHost
+	wsPath := "/"
+	if len(extraVars) > 0 && strings.TrimSpace(extraVars[0]) != "" {
+		wsHost = strings.TrimSpace(extraVars[0])
+	}
+	if len(extraVars) > 1 && strings.TrimSpace(extraVars[1]) != "" {
+		wsPath = strings.TrimSpace(extraVars[1])
+		if !strings.HasPrefix(wsPath, "/") {
+			wsPath = "/" + wsPath
+		}
 	}
 
 	hostPort := fmt.Sprintf("%s:%d", sshHost, sshPort)
@@ -20,6 +32,8 @@ func BuildPayloadChunks(template, sshHost string, sshPort int) [][]byte {
 		"[host_port]", hostPort,
 		"[host]", sshHost,
 		"[port]", strconv.Itoa(sshPort),
+		"[ws_host]", wsHost,
+		"[ws_path]", wsPath,
 		"[protocol]", "HTTP/1.1",
 		"[ua]", "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36",
 		"[raw]", fmt.Sprintf("CONNECT %s HTTP/1.1", hostPort),
