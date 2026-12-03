@@ -62,17 +62,40 @@ func NewManager(cfgMgr *config.Manager, fwMgr *firewall.Manager) *Manager {
 	}
 }
 
-func normalizeMode(mode string) string {
-	switch strings.ToLower(strings.TrimSpace(mode)) {
+func normalizeMode(prof config.Profile) string {
+	m := strings.ToLower(strings.TrimSpace(prof.Mode))
+	switch m {
 	case "vless", "vless_ws":
+		if prof.TLS {
+			return "vless_tls"
+		}
 		return "vless_ws"
+	case "vless_tls":
+		return "vless_tls"
 	case "trojan", "trojan_ws":
+		if prof.TLS {
+			return "trojan_tls"
+		}
 		return "trojan_ws"
+	case "trojan_tls":
+		return "trojan_tls"
 	case "ssh_direct":
 		return "ssh_direct"
 	default:
 		return "ssh_http"
 	}
+}
+
+func isVLESSMode(mode string) bool {
+	return mode == "vless_ws" || mode == "vless_tls"
+}
+
+func isTrojanMode(mode string) bool {
+	return mode == "trojan_ws" || mode == "trojan_tls"
+}
+
+func isWSTunnelMode(mode string) bool {
+	return isVLESSMode(mode) || isTrojanMode(mode)
 }
 
 func (m *Manager) Start() {
@@ -145,8 +168,8 @@ func (m *Manager) connectionLoop(ctx context.Context) {
 		return
 	}
 
-	mode := normalizeMode(prof.Mode)
-	if mode == "vless_ws" || mode == "trojan_ws" {
+	mode := normalizeMode(prof)
+	if isWSTunnelMode(mode) {
 		m.runWebSocketTunnelLoop(ctx, prof, mode)
 		return
 	}
@@ -160,7 +183,7 @@ func (m *Manager) runWebSocketTunnelLoop(ctx context.Context, prof config.Profil
 	var parsedUUID [16]byte
 	var trojanHash [56]byte
 
-	if mode == "vless_ws" {
+	if isVLESSMode(mode) {
 		u, err := tunnel.ParseUUID(prof.UUID)
 		if err != nil {
 			logger.Log("[VLESS] Konfigurasi UUID tidak valid: %v", err)
@@ -177,10 +200,7 @@ func (m *Manager) runWebSocketTunnelLoop(ctx context.Context, prof config.Profil
 		trojanHash = tunnel.HashTrojanPassword(prof.SSHPass)
 	}
 
-	protoLabel := "VLESS-WS"
-	if mode == "trojan_ws" {
-		protoLabel = "TROJAN-WS"
-	}
+	protoLabel := strings.ToUpper(strings.ReplaceAll(mode, "_", "-"))
 
 	m.mu.Lock()
 	m.state = "Connecting"
@@ -279,7 +299,7 @@ func (m *Manager) runSSHTunnelLoop(ctx context.Context) {
 		m.mu.Lock()
 		m.state = "Connecting"
 		m.profileName = prof.Name
-		m.activeMode = normalizeMode(prof.Mode)
+		m.activeMode = normalizeMode(prof)
 		m.mu.Unlock()
 
 		logger.Log("[SSH] Memulai koneksi dengan profil '%s'...", prof.Name)
@@ -453,7 +473,7 @@ func getLocalIPv4Snapshot() string {
 	return strings.Join(ips, ",")
 }
 
-// Dial membuka stream TCP ke target (addr) melalui SSH, VLESS-WS, atau Trojan-WS.
+// Dial membuka stream TCP ke target (addr) melalui SSH, VLESS, atau Trojan (WS / TLS).
 func (m *Manager) Dial(network, addr string) (net.Conn, error) {
 	m.mu.RLock()
 	mode := m.activeMode
@@ -463,7 +483,7 @@ func (m *Manager) Dial(network, addr string) (net.Conn, error) {
 	trojanHash := m.trojanHash
 	m.mu.RUnlock()
 
-	if mode == "vless_ws" || mode == "trojan_ws" {
+	if isWSTunnelMode(mode) {
 		if pool == nil {
 			return nil, errors.New("tunnel WebSocket belum aktif")
 		}
@@ -476,7 +496,7 @@ func (m *Manager) Dial(network, addr string) (net.Conn, error) {
 		}
 
 		var wrapped net.Conn
-		if mode == "vless_ws" {
+		if isVLESSMode(mode) {
 			wrapped, err = tunnel.WrapVLESS(wsConn, vlessUUID, addr)
 		} else {
 			wrapped, err = tunnel.WrapTrojan(wsConn, trojanHash, addr)
