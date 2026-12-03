@@ -1,139 +1,221 @@
 #!/bin/sh
 
-ACTION="$1"
-REDIR_PORT="${2:-1081}"
-DNS_PORT="${3:-5354}"
-LAN_IFACE="${4:-br-lan}"
-SSH_IP="$5"
-PROXY_IP="$6"
-BYPASS_IPS="$7"
-BLOCKED_IPS="$8"
+CONF="${CONF:-/etc/sshproxies/config.json}"
+ACTION="${1:-start}"
 
-NAT_CHAIN="SSHPROXIES"
-BLOCK_CHAIN="SSHPROXIES_BLOCK"
+# ---------- Defaults (fallback bila config tak terbaca) ----------
+REDIR_PORT=1080
+DNS_PORT=5353
+LAN_IFACE="br-lan"
+SSH_IP=""
+PROXY_IP=""
+BYPASS_IPS=""
+BLOCKED_IPS=""
 FWMARK="0x162"
 
+NAT_CHAIN="SSHPROXIES"
+OUT_CHAIN="SSHPROXIES_OUT"
+BLOCK_CHAIN="SSHPROXIES_BLOCK"
+
+log() { echo "[iptables] $*" >&2; }
+
+# =========================================================
+# Loader config.json
+# =========================================================
+load_config() {
+    [ -f "$CONF" ] || { log "config $CONF tidak ditemukan"; return 1; }
+    command -v jsonfilter >/dev/null 2>&1 || return 0
+
+    local val active idx id
+    val=$(jsonfilter -i "$CONF" -e '@.redir_port'    2>/dev/null); [ -n "$val" ] && REDIR_PORT="$val"
+    val=$(jsonfilter -i "$CONF" -e '@.dns_port'      2>/dev/null); [ -n "$val" ] && DNS_PORT="$val"
+    val=$(jsonfilter -i "$CONF" -e '@.lan_interface' 2>/dev/null); [ -n "$val" ] && LAN_IFACE="$val"
+
+    active=$(jsonfilter -i "$CONF" -e '@.active_profile' 2>/dev/null)
+    if [ -n "$active" ]; then
+        idx=0
+        for id in $(jsonfilter -i "$CONF" -e '@.profiles[*].id' 2>/dev/null); do
+            if [ "$id" = "$active" ]; then
+                val=$(jsonfilter -i "$CONF" -e "@.profiles[$idx].ssh_host"   2>/dev/null); [ -n "$val" ] && SSH_IP="$val"
+                val=$(jsonfilter -i "$CONF" -e "@.profiles[$idx].proxy_host" 2>/dev/null); [ -n "$val" ] && PROXY_IP="$val"
+                break
+            fi
+            idx=$((idx + 1))
+        done
+    fi
+
+    BYPASS_IPS=$(jsonfilter  -i "$CONF" -e '@.bypass_ips[*]'  2>/dev/null | tr '\n' ',' | sed 's/,$//')
+    BLOCKED_IPS=$(jsonfilter -i "$CONF" -e '@.blocked_ips[*]' 2>/dev/null | tr '\n' ',' | sed 's/,$//')
+
+    log "redir=$REDIR_PORT dns=$DNS_PORT iface=$LAN_IFACE ssh=$SSH_IP proxy=$PROXY_IP bypass=[$BYPASS_IPS] block=[$BLOCKED_IPS]"
+}
+
+# =========================================================
+# Sanity check DNS port
+# =========================================================
+dns_forwarder_ready() {
+    netstat -ulnp 2>/dev/null | grep -q ":$DNS_PORT .*sshproxies"
+}
+
+dns_port_conflict() {
+    netstat -ulnp 2>/dev/null | grep -q ":$DNS_PORT " && ! dns_forwarder_ready
+}
+
+# =========================================================
+# Cleanup helpers
+# =========================================================
 clean_jump_rules() {
-    TABLE="$1"
-    PARENT="$2"
-    TARGET="$3"
-    while iptables -t "$TABLE" -S "$PARENT" 2>/dev/null | grep -q -- "-j $TARGET"; do
-        RULE=$(iptables -t "$TABLE" -S "$PARENT" 2>/dev/null | grep -- "-j $TARGET" | head -n 1 | sed 's/^-A /-D /')
-        [ -z "$RULE" ] && break
-        iptables -t "$TABLE" $RULE 2>/dev/null || break
+    local table="$1" parent="$2" target="$3" rule
+    while iptables -t "$table" -S "$parent" 2>/dev/null | grep -q -- "-j $target\$"; do
+        rule=$(iptables -t "$table" -S "$parent" 2>/dev/null | grep -- "-j $target\$" | head -n 1 | sed 's/^-A /-D /')
+        [ -z "$rule" ] && break
+        iptables -t "$table" $rule 2>/dev/null || break
     done
 }
 
 stop_nat_rules() {
     clean_jump_rules nat PREROUTING "$NAT_CHAIN"
-    clean_jump_rules nat OUTPUT "$NAT_CHAIN"
-    iptables -t nat -F "$NAT_CHAIN" 2>/dev/null
-    iptables -t nat -X "$NAT_CHAIN" 2>/dev/null
+    clean_jump_rules nat OUTPUT     "$OUT_CHAIN"
+    clean_jump_rules nat OUTPUT     "$NAT_CHAIN"     # legacy cleanup
+    local c
+    for c in "$NAT_CHAIN" "$OUT_CHAIN"; do
+        iptables -t nat -F "$c" 2>/dev/null
+        iptables -t nat -X "$c" 2>/dev/null
+    done
 }
 
 stop_block_rules() {
     clean_jump_rules filter FORWARD "$BLOCK_CHAIN"
-    clean_jump_rules filter INPUT "$BLOCK_CHAIN"
+    clean_jump_rules filter INPUT   "$BLOCK_CHAIN"
     iptables -F "$BLOCK_CHAIN" 2>/dev/null
     iptables -X "$BLOCK_CHAIN" 2>/dev/null
 }
 
+# =========================================================
+# Block klien tertentu
+# =========================================================
 apply_block_rules() {
     stop_block_rules
-
     [ -z "$BLOCKED_IPS" ] && return 0
 
-    iptables -N "$BLOCK_CHAIN"
+    iptables -N "$BLOCK_CHAIN" 2>/dev/null || iptables -F "$BLOCK_CHAIN"
 
-    HAS_IP=0
-    OLD_IFS="$IFS"
-    IFS=','
+    local has_ip=0 old_ifs ip
+    old_ifs="$IFS"; IFS=','
     for ip in $BLOCKED_IPS; do
+        ip=$(echo "$ip" | tr -d ' ')
         if [ -n "$ip" ]; then
             iptables -A "$BLOCK_CHAIN" -s "$ip" -j DROP
             iptables -A "$BLOCK_CHAIN" -d "$ip" -j DROP
-            HAS_IP=1
+            has_ip=1
         fi
     done
-    IFS="$OLD_IFS"
+    IFS="$old_ifs"
 
-    if [ "$HAS_IP" -eq 0 ]; then
-        iptables -X "$BLOCK_CHAIN" 2>/dev/null
-        return 0
-    fi
+    [ "$has_ip" -eq 0 ] && { iptables -X "$BLOCK_CHAIN" 2>/dev/null; return 0; }
 
-    # Blokir seluruh akses internet (TCP/UDP/QUIC/ICMP) klien yang diblokir
     iptables -I FORWARD 1 -i "$LAN_IFACE" -j "$BLOCK_CHAIN"
-    # Blokir akses DNS & Transparent Proxy pada router (Web UI tetap dapat diakses)
     iptables -I INPUT 1 -i "$LAN_IFACE" -p udp --dport 53 -j "$BLOCK_CHAIN"
     iptables -I INPUT 1 -i "$LAN_IFACE" -p tcp --dport 53 -j "$BLOCK_CHAIN"
     iptables -I INPUT 1 -i "$LAN_IFACE" -p tcp --dport "$REDIR_PORT" -j "$BLOCK_CHAIN"
     iptables -I INPUT 1 -i "$LAN_IFACE" -p udp --dport "$DNS_PORT" -j "$BLOCK_CHAIN"
 }
 
+# =========================================================
+# NAT rules utama
+# =========================================================
 start_nat_rules() {
     stop_nat_rules
 
-    # Hapus sesi conntrack lama agar NAT memakai IP modem terbaru
+    # ---- Cek kesiapan DNS forwarder ----
+    local dns_ok=1
+    if dns_forwarder_ready; then
+        log "DNS forwarder siap di :$DNS_PORT"
+    elif dns_port_conflict; then
+        dns_ok=0
+        log "WARNING: port $DNS_PORT BENTROK dengan proses lain"
+        log "WARNING: DNS redirect DINONAKTIFKAN — klien pakai dnsmasq (WAN langsung)"
+        log "WARNING: ubah \"dns_port\" di $CONF ke port bebas (mis. 5453) agar DoH/blocklist aktif"
+    else
+        log "sshproxies belum listen di :$DNS_PORT — redirect tetap dipasang (menunggu forwarder siap)"
+    fi
+
+    # ---- Conntrack flush untuk server SSH & proxy remote ----
     if command -v conntrack >/dev/null 2>&1; then
-        [ -n "$SSH_IP" ] && conntrack -D -d "$SSH_IP" >/dev/null 2>&1 || true
+        [ -n "$SSH_IP" ]   && conntrack -D -d "$SSH_IP"   >/dev/null 2>&1 || true
         [ -n "$PROXY_IP" ] && conntrack -D -d "$PROXY_IP" >/dev/null 2>&1 || true
     fi
 
-    iptables -t nat -N "$NAT_CHAIN"
+    # ---- Chain utama ----
+    iptables -t nat -N "$NAT_CHAIN" 2>/dev/null || iptables -t nat -F "$NAT_CHAIN"
 
-    # 1. Anti-looping utama: kecualikan paket keluar milik proses sshproxies (SO_MARK 0x162)
     iptables -t nat -A "$NAT_CHAIN" -m mark --mark "$FWMARK" -j RETURN 2>/dev/null
-
-    # 2. Anti-looping cadangan: kecualikan IP Server SSH dan Remote Proxy
-    [ -n "$SSH_IP" ] && iptables -t nat -A "$NAT_CHAIN" -d "$SSH_IP" -j RETURN
+    [ -n "$SSH_IP" ]   && iptables -t nat -A "$NAT_CHAIN" -d "$SSH_IP"   -j RETURN
     [ -n "$PROXY_IP" ] && iptables -t nat -A "$NAT_CHAIN" -d "$PROXY_IP" -j RETURN
-
-    # 3. Kecualikan loopback agar dnsmasq lokal (127.0.0.1:53) menerima query internal
     iptables -t nat -A "$NAT_CHAIN" -d 127.0.0.0/8 -j RETURN
 
-    # 4. Kecualikan perangkat LAN dalam daftar bypass
     if [ -n "$BYPASS_IPS" ]; then
-        OLD_IFS="$IFS"
-        IFS=','
+        local old_ifs ip
+        old_ifs="$IFS"; IFS=','
         for ip in $BYPASS_IPS; do
+            ip=$(echo "$ip" | tr -d ' ')
             [ -n "$ip" ] && iptables -t nat -A "$NAT_CHAIN" -s "$ip" -j RETURN
         done
-        IFS="$OLD_IFS"
+        IFS="$old_ifs"
     fi
 
-    # 5. Redirect semua permintaan DNS port 53 (LAN & internal OpenWrt) ke DNS Forwarder lokal
-    # Ditempatkan SEBELUM pengecualian 192.168.0.0/16 agar query DNS ke router/modem ikut diarahkan
-    iptables -t nat -A "$NAT_CHAIN" -p udp --dport 53 -j REDIRECT --to-ports "$DNS_PORT"
-    iptables -t nat -A "$NAT_CHAIN" -p tcp --dport 53 -j REDIRECT --to-ports "$DNS_PORT"
+    # DNS redirect — hanya jika forwarder aman
+    if [ "$dns_ok" -eq 1 ]; then
+        iptables -t nat -A "$NAT_CHAIN" -p udp --dport 53 -j REDIRECT --to-ports "$DNS_PORT"
+        iptables -t nat -A "$NAT_CHAIN" -p tcp --dport 53 -j REDIRECT --to-ports "$DNS_PORT"
+    fi
 
-    # 6. Kecualikan jaringan lokal & multicast untuk trafik non-DNS
+    # Bypass LAN / multicast (trafik non-DNS)
     for net in 0.0.0.0/8 10.0.0.0/8 169.254.0.0/16 172.16.0.0/12 192.168.0.0/16 224.0.0.0/4 240.0.0.0/4; do
         iptables -t nat -A "$NAT_CHAIN" -d "$net" -j RETURN
     done
 
-    # 7. Redirect seluruh trafik TCP menuju Transparent Proxy
+    # TCP → transparent proxy
     iptables -t nat -A "$NAT_CHAIN" -p tcp -j REDIRECT --to-ports "$REDIR_PORT"
 
-    # Terapkan pada trafik klien LAN dan trafik keluar internal OpenWrt
+    # ---- PREROUTING: trafik klien LAN ----
     iptables -t nat -A PREROUTING -i "$LAN_IFACE" -j "$NAT_CHAIN"
-    iptables -t nat -A OUTPUT -j "$NAT_CHAIN"
+
+    # ---- OUTPUT: trafik router sendiri ----
+    # Sub-chain dengan exclusion DNS/NTP/loopback/mark agar router tidak ikut mati bila sshproxies down
+    iptables -t nat -N "$OUT_CHAIN" 2>/dev/null || iptables -t nat -F "$OUT_CHAIN"
+
+    iptables -t nat -A "$OUT_CHAIN" -o lo             -j RETURN    # loopback
+    iptables -t nat -A "$OUT_CHAIN" -o "$LAN_IFACE"   -j RETURN    # trafik ke LAN
+    iptables -t nat -A "$OUT_CHAIN" -p udp --dport 53  -j RETURN    # DNS dnsmasq → WAN langsung
+    iptables -t nat -A "$OUT_CHAIN" -p tcp --dport 53  -j RETURN    # DNS dnsmasq TCP → WAN
+    iptables -t nat -A "$OUT_CHAIN" -p udp --dport 123 -j RETURN    # NTP router → WAN langsung
+    iptables -t nat -A "$OUT_CHAIN" -m mark --mark "$FWMARK" -j RETURN 2>/dev/null  # socket sshproxies
+    iptables -t nat -A "$OUT_CHAIN" -j "$NAT_CHAIN"                 # sisanya → proxy
+
+    iptables -t nat -A OUTPUT -j "$OUT_CHAIN"
 }
 
+# =========================================================
+# Entry point
+# =========================================================
 case "$ACTION" in
-    start)
+    start|restart)
+        load_config
         start_nat_rules
         apply_block_rules
         ;;
-    block)
-        apply_block_rules
-        ;;
     stop)
+        load_config
         stop_nat_rules
         stop_block_rules
         ;;
+    block)
+        load_config
+        apply_block_rules
+        ;;
     *)
-        echo "Usage: $0 {start|block|stop} [redir_port] [dns_port] [lan_iface] [ssh_ip] [proxy_ip] [bypass_ips] [blocked_ips]"
+        echo "Usage: $0 {start|stop|restart|block}"
         exit 1
         ;;
 esac
