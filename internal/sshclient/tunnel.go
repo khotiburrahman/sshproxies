@@ -17,6 +17,7 @@ import (
 	"github.com/khotiburrahman/sshproxies/internal/firewall"
 	"github.com/khotiburrahman/sshproxies/internal/injector"
 	"github.com/khotiburrahman/sshproxies/internal/logger"
+	"github.com/khotiburrahman/sshproxies/internal/tunnel"
 )
 
 type Status struct {
@@ -38,6 +39,10 @@ type Manager struct {
 	mu          sync.RWMutex
 	client      *ssh.Client
 	rawConn     net.Conn
+	wsPool      *tunnel.WSPool
+	activeMode  string
+	vlessUUID   [16]byte
+	trojanHash  [56]byte
 	state       string
 	profileName string
 	serverIP    string
@@ -54,6 +59,19 @@ func NewManager(cfgMgr *config.Manager, fwMgr *firewall.Manager) *Manager {
 		cfgMgr: cfgMgr,
 		fwMgr:  fwMgr,
 		state:  "Disconnected",
+	}
+}
+
+func normalizeMode(mode string) string {
+	switch strings.ToLower(strings.TrimSpace(mode)) {
+	case "vless", "vless_ws":
+		return "vless_ws"
+	case "trojan", "trojan_ws":
+		return "trojan_ws"
+	case "ssh_direct":
+		return "ssh_direct"
+	default:
+		return "ssh_http"
 	}
 }
 
@@ -87,9 +105,10 @@ func (m *Manager) Stop() {
 	m.state = "Disconnected"
 	m.serverIP = ""
 	m.proxyIP = ""
+	m.activeMode = ""
 	m.mu.Unlock()
 
-	logger.Log("[SSH] Layanan dihentikan dan aturan iptables dibersihkan.")
+	logger.Log("[TUNNEL] Layanan dihentikan dan aturan iptables dibersihkan.")
 }
 
 func (m *Manager) Restart() {
@@ -100,18 +119,149 @@ func (m *Manager) Restart() {
 
 func (m *Manager) closeSession() {
 	m.mu.Lock()
-	defer m.mu.Unlock()
-	if m.client != nil {
-		_ = m.client.Close()
-		m.client = nil
+	client := m.client
+	rawConn := m.rawConn
+	pool := m.wsPool
+	m.client = nil
+	m.rawConn = nil
+	m.wsPool = nil
+	m.mu.Unlock()
+
+	if pool != nil {
+		pool.Close()
 	}
-	if m.rawConn != nil {
-		_ = m.rawConn.Close()
-		m.rawConn = nil
+	if client != nil {
+		_ = client.Close()
+	}
+	if rawConn != nil {
+		_ = rawConn.Close()
 	}
 }
 
 func (m *Manager) connectionLoop(ctx context.Context) {
+	prof, err := m.cfgMgr.GetActiveProfile()
+	if err != nil {
+		logger.Log("[TUNNEL] Error profil: %v", err)
+		return
+	}
+
+	mode := normalizeMode(prof.Mode)
+	if mode == "vless_ws" || mode == "trojan_ws" {
+		m.runWebSocketTunnelLoop(ctx, prof, mode)
+		return
+	}
+
+	m.runSSHTunnelLoop(ctx)
+}
+
+func (m *Manager) runWebSocketTunnelLoop(ctx context.Context, prof config.Profile, mode string) {
+	cfg := m.cfgMgr.Get()
+
+	var parsedUUID [16]byte
+	var trojanHash [56]byte
+
+	if mode == "vless_ws" {
+		u, err := tunnel.ParseUUID(prof.UUID)
+		if err != nil {
+			logger.Log("[VLESS] Konfigurasi UUID tidak valid: %v", err)
+			m.Stop()
+			return
+		}
+		parsedUUID = u
+	} else {
+		if strings.TrimSpace(prof.SSHPass) == "" {
+			logger.Log("[TROJAN] Password Trojan kosong pada profil '%s'", prof.Name)
+			m.Stop()
+			return
+		}
+		trojanHash = tunnel.HashTrojanPassword(prof.SSHPass)
+	}
+
+	protoLabel := "VLESS-WS"
+	if mode == "trojan_ws" {
+		protoLabel = "TROJAN-WS"
+	}
+
+	m.mu.Lock()
+	m.state = "Connecting"
+	m.profileName = prof.Name
+	m.activeMode = mode
+	m.vlessUUID = parsedUUID
+	m.trojanHash = trojanHash
+	m.mu.Unlock()
+
+	logger.Log("[%s] Memulai pre-warmed WebSocket pool (%d koneksi) untuk profil '%s'...", protoLabel, tunnel.DefaultPoolSize, prof.Name)
+
+	var lastErrLog atomic.Int64
+	pool := tunnel.NewWSPool(
+		ctx,
+		tunnel.DefaultPoolSize,
+		cfg.KeepaliveSec,
+		time.Duration(cfg.ReconnectDelay)*time.Second,
+		func(dialCtx context.Context) (*tunnel.WarmConn, error) {
+			res, err := injector.DialWebSocketWithPayload(dialCtx, prof, 12*time.Second)
+			if err != nil {
+				return nil, err
+			}
+			return &tunnel.WarmConn{
+				Conn:      tunnel.NewWSConn(res.Conn),
+				ServerIP:  res.ServerIP,
+				ProxyIP:   res.ProxyIP,
+				CreatedAt: time.Now(),
+			}, nil
+		},
+		func(serverIP, proxyIP string) {
+			m.mu.Lock()
+			m.state = "Connected"
+			m.serverIP = serverIP
+			m.proxyIP = proxyIP
+			m.connectedAt = time.Now()
+			m.mu.Unlock()
+
+			logger.Log("[%s] Pool siap (101 Switching Protocols) -> Server IP: %s", protoLabel, serverIP)
+			m.fwMgr.Apply(m.cfgMgr.Get(), serverIP, proxyIP)
+		},
+		func(err error) {
+			now := time.Now().Unix()
+			if now-lastErrLog.Load() >= 4 {
+				lastErrLog.Store(now)
+				logger.Log("[%s] Peringatan pool: %v", protoLabel, err)
+			}
+		},
+	)
+
+	m.mu.Lock()
+	m.wsPool = pool
+	m.mu.Unlock()
+
+	initialIPs := getLocalIPv4Snapshot()
+	ipTicker := time.NewTicker(2 * time.Second)
+	defer ipTicker.Stop()
+
+	for {
+		select {
+		case <-ctx.Done():
+			pool.Close()
+			return
+		case <-ipTicker.C:
+			currIPs := getLocalIPv4Snapshot()
+			if currIPs == "" {
+				logger.Log("[MODEM/WAN] Koneksi modem hilang, menguras pool %s...", protoLabel)
+				pool.Flush()
+				initialIPs = ""
+			} else if initialIPs != "" && currIPs != initialIPs {
+				logger.Log("[MODEM/WAN] IP jaringan berubah (%s -> %s), menyegarkan pool %s...", initialIPs, currIPs, protoLabel)
+				pool.Flush()
+				initialIPs = currIPs
+			} else if initialIPs == "" {
+				initialIPs = currIPs
+				pool.Flush()
+			}
+		}
+	}
+}
+
+func (m *Manager) runSSHTunnelLoop(ctx context.Context) {
 	for {
 		select {
 		case <-ctx.Done():
@@ -129,6 +279,7 @@ func (m *Manager) connectionLoop(ctx context.Context) {
 		m.mu.Lock()
 		m.state = "Connecting"
 		m.profileName = prof.Name
+		m.activeMode = normalizeMode(prof.Mode)
 		m.mu.Unlock()
 
 		logger.Log("[SSH] Memulai koneksi dengan profil '%s'...", prof.Name)
@@ -302,10 +453,40 @@ func getLocalIPv4Snapshot() string {
 	return strings.Join(ips, ",")
 }
 
+// Dial membuka stream TCP ke target (addr) melalui SSH, VLESS-WS, atau Trojan-WS.
 func (m *Manager) Dial(network, addr string) (net.Conn, error) {
 	m.mu.RLock()
+	mode := m.activeMode
 	client := m.client
+	pool := m.wsPool
+	vlessUUID := m.vlessUUID
+	trojanHash := m.trojanHash
 	m.mu.RUnlock()
+
+	if mode == "vless_ws" || mode == "trojan_ws" {
+		if pool == nil {
+			return nil, errors.New("tunnel WebSocket belum aktif")
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+		defer cancel()
+
+		wsConn, err := pool.Acquire(ctx)
+		if err != nil {
+			return nil, err
+		}
+
+		var wrapped net.Conn
+		if mode == "vless_ws" {
+			wrapped, err = tunnel.WrapVLESS(wsConn, vlessUUID, addr)
+		} else {
+			wrapped, err = tunnel.WrapTrojan(wsConn, trojanHash, addr)
+		}
+		if err != nil {
+			_ = wsConn.Close()
+			return nil, err
+		}
+		return wrapped, nil
+	}
 
 	if client == nil {
 		return nil, errors.New("tunnel SSH belum terhubung")
@@ -322,9 +503,14 @@ func (m *Manager) GetStatus() Status {
 		uptime = int64(time.Since(m.connectedAt).Seconds())
 	}
 
+	profLabel := m.profileName
+	if m.wsPool != nil {
+		profLabel = fmt.Sprintf("%s [Pool: %d/%d]", m.profileName, m.wsPool.ReadyCount(), m.wsPool.TargetSize())
+	}
+
 	return Status{
 		State:         m.state,
-		ProfileName:   m.profileName,
+		ProfileName:   profLabel,
 		ServerIP:      m.serverIP,
 		ProxyIP:       m.proxyIP,
 		UptimeSeconds: uptime,
