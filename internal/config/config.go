@@ -8,20 +8,23 @@ import (
 )
 
 type Profile struct {
-	ID         string `json:"id"`
-	Name       string `json:"name"`
-	Mode       string `json:"mode"` // "ssh_http", "ssh_direct", "vless_ws", "trojan_ws"
-	SSHHost    string `json:"ssh_host"`
-	SSHPort    int    `json:"ssh_port"`
-	SSHUser    string `json:"ssh_user"`
-	SSHPass    string `json:"ssh_pass"`
-	UUID       string `json:"uuid"`
-	WSHost     string `json:"ws_host"`
-	WSPath     string `json:"ws_path"`
-	ProxyHost  string `json:"proxy_host"`
-	ProxyPort  int    `json:"proxy_port"`
-	Payload    string `json:"payload"`
-	TCPNoDelay bool   `json:"tcp_nodelay"`
+	ID            string `json:"id"`
+	Name          string `json:"name"`
+	Mode          string `json:"mode"` // "ssh_http", "ssh_direct", "vless_ws", "vless_tls", "trojan_ws", "trojan_tls"
+	SSHHost       string `json:"ssh_host"`
+	SSHPort       int    `json:"ssh_port"`
+	SSHUser       string `json:"ssh_user"`
+	SSHPass       string `json:"ssh_pass"`
+	UUID          string `json:"uuid"`
+	WSHost        string `json:"ws_host"`
+	WSPath        string `json:"ws_path"`
+	TLS           bool   `json:"tls"`
+	SNI           string `json:"sni"`
+	AllowInsecure bool   `json:"allow_insecure"`
+	ProxyHost     string `json:"proxy_host"`
+	ProxyPort     int    `json:"proxy_port"`
+	Payload       string `json:"payload"`
+	TCPNoDelay    bool   `json:"tcp_nodelay"`
 }
 
 type IPRule struct {
@@ -130,19 +133,22 @@ func defaultConfig() Config {
 		ActiveProfile:      "default-1",
 		Profiles: []Profile{
 			{
-				ID:         "default-1",
-				Name:       "Profil Default",
-				Mode:       "ssh_http",
-				SSHHost:    "vpn.example.com",
-				SSHPort:    443,
-				SSHUser:    "user",
-				SSHPass:    "pass",
-				WSHost:     "vpn.example.com",
-				WSPath:     "/",
-				ProxyHost:  "127.0.0.1",
-				ProxyPort:  8080,
-				Payload:    "CONNECT [host_port] HTTP/1.1[crlf]Host: [host][crlf][crlf]",
-				TCPNoDelay: true,
+				ID:            "default-1",
+				Name:          "Profil Default",
+				Mode:          "ssh_http",
+				SSHHost:       "vpn.example.com",
+				SSHPort:       443,
+				SSHUser:       "user",
+				SSHPass:       "pass",
+				WSHost:        "vpn.example.com",
+				WSPath:        "/",
+				TLS:           false,
+				SNI:           "",
+				AllowInsecure: false,
+				ProxyHost:     "127.0.0.1",
+				ProxyPort:     8080,
+				Payload:       "CONNECT [host_port] HTTP/1.1[crlf]Host: [host][crlf][crlf]",
+				TCPNoDelay:    true,
 			},
 		},
 	}
