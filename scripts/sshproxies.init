@@ -7,31 +7,65 @@ USE_PROCD=1
 PROG=/usr/bin/sshproxies
 CONF=/etc/sshproxies/config.json
 SCRIPT=/etc/sshproxies/iptables.sh
-LAN_IFACE=br-lan
 
+get_lan_iface() {
+    local iface
+    iface=$(jsonfilter -i "$CONF" -e '@.lan_interface' 2>/dev/null)
+    [ -z "$iface" ] && iface="br-lan"
+    echo "$iface"
+}
+
+# Aktifkan busybox ntpd sebagai SERVER agar proyektor bisa NTP ke router
+enable_ntp_server() {
+    local need_commit=0
+    [ "$(uci -q get system.ntp.enabled)" = "1" ]       || { uci -q set system.ntp.enabled=1;       need_commit=1; }
+    [ "$(uci -q get system.ntp.enable_server)" = "1" ] || { uci -q set system.ntp.enable_server=1; need_commit=1; }
+    if [ "$need_commit" = "1" ]; then
+        uci -q commit system
+        /etc/init.d/sysntpd restart >/dev/null 2>&1
+    fi
+}
+
+# Redirect NTP dari LAN ke router (localhost:123)
 ntp_redirect_start() {
-    iptables -t nat -D PREROUTING -i "$LAN_IFACE" -p udp --dport 123 -j REDIRECT --to-ports 123 2>/dev/null
-    iptables -t nat -I PREROUTING 1 -i "$LAN_IFACE" -p udp --dport 123 -j REDIRECT --to-ports 123
+    local iface
+    iface=$(get_lan_iface)
+    while iptables -t nat -D PREROUTING -i "$iface" -p udp --dport 123 -j REDIRECT --to-ports 123 2>/dev/null; do :; done
+    iptables -t nat -I PREROUTING 1 -i "$iface" -p udp --dport 123 -j REDIRECT --to-ports 123
 }
 
 ntp_redirect_stop() {
-    iptables -t nat -D PREROUTING -i "$LAN_IFACE" -p udp --dport 123 -j REDIRECT --to-ports 123 2>/dev/null
+    local iface
+    iface=$(get_lan_iface)
+    while iptables -t nat -D PREROUTING -i "$iface" -p udp --dport 123 -j REDIRECT --to-ports 123 2>/dev/null; do :; done
 }
 
 start_service() {
     mkdir -p /etc/sshproxies
     [ -f "$SCRIPT" ] && chmod +x "$SCRIPT"
+
+    enable_ntp_server
     ntp_redirect_start
 
     procd_open_instance
     procd_set_param command "$PROG" -config "$CONF"
     procd_set_param file "$CONF"
     procd_set_param env GOGC=40 GOMEMLIMIT=64MiB
-    procd_set_param respawn ${respawn_threshold:-3600} ${respawn_timeout:-5} ${respawn_retry:-0}
+    procd_set_param respawn 3600 5 5
     procd_set_param limits nofile="65535 65535"
     procd_set_param stdout 1
     procd_set_param stderr 1
     procd_close_instance
+
+    # Failsafe: setelah 30 detik, bila sshproxies tidak berjalan, bersihkan iptables
+    # agar router tidak "terkunci" tanpa internet
+    (
+        sleep 30
+        if ! pidof sshproxies >/dev/null 2>&1; then
+            logger -t sshproxies "Failsafe: sshproxies tidak berjalan setelah 30s, bersihkan iptables"
+            [ -f "$SCRIPT" ] && /bin/sh "$SCRIPT" stop >/dev/null 2>&1
+        fi
+    ) &
 }
 
 reload_service() {
