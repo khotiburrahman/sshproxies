@@ -10,11 +10,14 @@ import (
 type Profile struct {
 	ID         string `json:"id"`
 	Name       string `json:"name"`
-	Mode       string `json:"mode"` // "ssh_http" atau "ssh_direct"
+	Mode       string `json:"mode"` // "ssh_http", "ssh_direct", "vless_ws", "trojan_ws"
 	SSHHost    string `json:"ssh_host"`
 	SSHPort    int    `json:"ssh_port"`
 	SSHUser    string `json:"ssh_user"`
 	SSHPass    string `json:"ssh_pass"`
+	UUID       string `json:"uuid"`
+	WSHost     string `json:"ws_host"`
+	WSPath     string `json:"ws_path"`
 	ProxyHost  string `json:"proxy_host"`
 	ProxyPort  int    `json:"proxy_port"`
 	Payload    string `json:"payload"`
@@ -134,6 +137,8 @@ func defaultConfig() Config {
 				SSHPort:    443,
 				SSHUser:    "user",
 				SSHPass:    "pass",
+				WSHost:     "vpn.example.com",
+				WSPath:     "/",
 				ProxyHost:  "127.0.0.1",
 				ProxyPort:  8080,
 				Payload:    "CONNECT [host_port] HTTP/1.1[crlf]Host: [host][crlf][crlf]",
@@ -170,7 +175,7 @@ func (m *Manager) GetActiveProfile() (Profile, error) {
 	if len(m.cfg.Profiles) > 0 {
 		return m.cfg.Profiles[0], nil
 	}
-	return Profile{}, errors.New("tidak ada profil SSH yang tersedia")
+	return Profile{}, errors.New("tidak ada profil tunnel yang tersedia")
 }
 
 func (m *Manager) Save(newCfg Config) error {
