@@ -363,7 +363,7 @@
     padding: 11px;
     height: 290px;
     overflow-y: auto;
-    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
     font-size: 0.77rem;
     line-height: 1.5;
     white-space: pre-wrap;
@@ -523,16 +523,18 @@
       <input id="pName" type="text">
 
       <label>Protokol &amp; Mode Koneksi</label>
-      <select id="pMode" onchange="updateProfileModeFields()">
+      <select id="pMode" onchange="updateProfileModeFields(true)">
         <option value="ssh_http">SSH + HTTP Proxy (Custom Payload)</option>
         <option value="ssh_direct">Direct SSH</option>
-        <option value="vless_ws">VLESS (WebSocket Non-TLS + Split/301)</option>
-        <option value="trojan_ws">Trojan (WebSocket Non-TLS + Split/301)</option>
+        <option value="vless_ws">VLESS WebSocket (Non-TLS + Split/301)</option>
+        <option value="vless_tls">VLESS WebSocket + TLS (Port 443 / SNI)</option>
+        <option value="trojan_ws">Trojan WebSocket (Non-TLS + Split/301)</option>
+        <option value="trojan_tls">Trojan WebSocket + TLS (Port 443 / SNI)</option>
       </select>
 
       <div class="row">
         <div><label id="lblHost">Server Host / Bug SNI</label><input id="pSSHHost" type="text" placeholder="vpn.example.com"></div>
-        <div><label id="lblPort">Server Port</label><input id="pSSHPort" type="number" value="80"></div>
+        <div><label id="lblPort">Server Port</label><input id="pSSHPort" type="number" value="443"></div>
       </div>
 
       <!-- Kredensial SSH -->
@@ -559,16 +561,26 @@
         <div><label>WS Path</label><input id="pWSPath" type="text" placeholder="/vless"></div>
       </div>
 
+      <!-- Konfigurasi TLS (VLESS TLS & Trojan TLS) -->
+      <div id="tlsFields" class="hidden">
+        <label>SNI (Server Name Indication)</label>
+        <input id="pSNI" type="text" placeholder="bug.com atau cdn.domain.com (kosongkan = ikuti WS Host)">
+        <div class="check-row">
+          <input id="pAllowInsecure" type="checkbox">
+          <label for="pAllowInsecure">Allow Insecure (Skip Verifikasi Sertifikat TLS)</label>
+        </div>
+      </div>
+
       <div id="proxyFields" class="row">
-        <div><label>Remote Proxy / Edge CDN Host</label><input id="pProxyHost" type="text" placeholder="104.16.x.x atau bug.com"></div>
-        <div><label>Remote Proxy / Edge CDN Port</label><input id="pProxyPort" type="number" value="80"></div>
+        <div><label>Remote Proxy / Edge CDN Host (Opsional untuk WS/TLS)</label><input id="pProxyHost" type="text" placeholder="104.16.x.x atau bug.com"></div>
+        <div><label>Remote Proxy / Edge CDN Port</label><input id="pProxyPort" type="number" value="443"></div>
       </div>
 
       <div id="payloadFields">
         <label id="lblPayload">HTTP Payload (Tag: [crlf], [split], [host], [port], [host_port], [ws_host], [ws_path], [ua], [raw])</label>
         <textarea id="pPayload"></textarea>
         <div id="wsPayloadHint" class="hint hidden">
-          Untuk mode VLESS/Trojan WS: isi Blok 1 (misal <code>GET / HTTP/1.1[crlf]Host: bug.com[crlf][crlf]</code>) untuk memicu respons <code>301</code> yang akan di-drain sebelum handshake <code>101 Switching Protocols</code>, atau kosongkan jika langsung WebSocket Upgrade.
+          Untuk mode VLESS/Trojan Non-TLS: isi Blok 1 (misal <code>GET / HTTP/1.1[crlf]Host: bug.com[crlf][crlf]</code>) untuk memicu respons <code>301</code> yang akan di-drain sebelum handshake <code>101 Switching Protocols</code>, atau kosongkan jika langsung WebSocket Upgrade.
         </div>
       </div>
 
@@ -846,10 +858,11 @@ async function fetchConfig() {
 }
 
 /* --- PROFILES --- */
-function updateProfileModeFields() {
+function updateProfileModeFields(fromUserChange = false) {
   const mode = document.getElementById('pMode').value;
-  const isVLESS = mode === 'vless_ws';
-  const isTrojan = mode === 'trojan_ws';
+  const isVLESS = mode === 'vless_ws' || mode === 'vless_tls';
+  const isTrojan = mode === 'trojan_ws' || mode === 'trojan_tls';
+  const isTLS = mode === 'vless_tls' || mode === 'trojan_tls';
   const isWS = isVLESS || isTrojan;
   const isDirectSSH = mode === 'ssh_direct';
 
@@ -857,15 +870,30 @@ function updateProfileModeFields() {
   document.getElementById('vlessAuthFields').classList.toggle('hidden', !isVLESS);
   document.getElementById('trojanAuthFields').classList.toggle('hidden', !isTrojan);
   document.getElementById('wsFields').classList.toggle('hidden', !isWS);
+  document.getElementById('tlsFields').classList.toggle('hidden', !isTLS);
   document.getElementById('proxyFields').classList.toggle('hidden', isDirectSSH);
-  document.getElementById('payloadFields').classList.toggle('hidden', isDirectSSH);
-  document.getElementById('wsPayloadHint').classList.toggle('hidden', !isWS);
+  document.getElementById('payloadFields').classList.toggle('hidden', isDirectSSH || isTLS);
+  document.getElementById('wsPayloadHint').classList.toggle('hidden', !isWS || isTLS);
 
-  document.getElementById('lblHost').textContent = isWS ? 'Server / Bug SNI Host' : 'SSH Host / Bug SNI';
-  document.getElementById('lblPort').textContent = isWS ? 'Server Port (Non-TLS, misal 80)' : 'SSH Port';
+  document.getElementById('lblHost').textContent = isWS ? 'Server Host / Domain Akun' : 'SSH Host / Bug SNI';
+  document.getElementById('lblPort').textContent = isTLS
+    ? 'Server Port (TLS, misal 443)'
+    : (isWS ? 'Server Port (Non-TLS, misal 80)' : 'SSH Port');
   document.getElementById('lblPayload').textContent = isWS
     ? 'Split Payload Blok 1 (Opsional — untuk drain respons 301 sebelum WS Upgrade)'
     : 'HTTP Payload (Tag: [crlf], [split], [host], [port], [host_port], [ua], [raw])';
+
+  if (fromUserChange) {
+    const portEl = document.getElementById('pSSHPort');
+    const proxyPortEl = document.getElementById('pProxyPort');
+    if (isTLS && (portEl.value === '80' || !portEl.value)) {
+      portEl.value = 443;
+      if (proxyPortEl.value === '80') proxyPortEl.value = 443;
+    } else if (isWS && !isTLS && (portEl.value === '443' || !portEl.value)) {
+      portEl.value = 80;
+      if (proxyPortEl.value === '443') proxyPortEl.value = 80;
+    }
+  }
 }
 
 function renderProfiles() {
@@ -884,31 +912,39 @@ function loadProfileForm() {
   const id = document.getElementById('editProfileSelect').value;
   const p = cfg.profiles.find(x => x.id === id) || cfg.profiles[0];
   if (!p) return;
+
+  let mode = p.mode || 'ssh_http';
+  if (p.tls && mode === 'vless_ws') mode = 'vless_tls';
+  if (p.tls && mode === 'trojan_ws') mode = 'trojan_tls';
+
   document.getElementById('pName').value = p.name || '';
-  document.getElementById('pMode').value = p.mode || 'ssh_http';
+  document.getElementById('pMode').value = mode;
   document.getElementById('pSSHHost').value = p.ssh_host || '';
-  document.getElementById('pSSHPort').value = p.ssh_port || 80;
+  document.getElementById('pSSHPort').value = p.ssh_port || (mode.endsWith('_tls') ? 443 : 80);
   document.getElementById('pSSHUser').value = p.ssh_user || '';
   document.getElementById('pSSHPass').value = p.ssh_pass || '';
   document.getElementById('pTrojanPass').value = p.ssh_pass || '';
   document.getElementById('pUUID').value = p.uuid || '';
   document.getElementById('pWSHost').value = p.ws_host || '';
   document.getElementById('pWSPath').value = p.ws_path || '/';
+  document.getElementById('pSNI').value = p.sni || '';
+  document.getElementById('pAllowInsecure').checked = !!p.allow_insecure;
   document.getElementById('pProxyHost').value = p.proxy_host || '';
-  document.getElementById('pProxyPort').value = p.proxy_port || 80;
+  document.getElementById('pProxyPort').value = p.proxy_port || (mode.endsWith('_tls') ? 443 : 80);
   document.getElementById('pPayload').value = p.payload || '';
   document.getElementById('pNoDelay').checked = !!p.tcp_nodelay;
-  updateProfileModeFields();
+  updateProfileModeFields(false);
 }
 
 function newProfile() {
   const id = 'prof-' + Date.now();
   cfg.profiles.push({
-    id, name: 'Profil Baru', mode: 'vless_ws',
-    ssh_host: '', ssh_port: 80, ssh_user: '', ssh_pass: '',
+    id, name: 'Profil Baru (VLESS TLS)', mode: 'vless_tls',
+    ssh_host: '', ssh_port: 443, ssh_user: '', ssh_pass: '',
     uuid: '', ws_host: '', ws_path: '/vless',
-    proxy_host: '', proxy_port: 80,
-    payload: 'GET / HTTP/1.1[crlf]Host: [host][crlf][crlf]',
+    tls: true, sni: '', allow_insecure: false,
+    proxy_host: '', proxy_port: 443,
+    payload: '',
     tcp_nodelay: true
   });
   renderProfiles();
@@ -931,7 +967,9 @@ async function saveProfileForm() {
   const idx = cfg.profiles.findIndex(p => p.id === id);
   if (idx === -1) return;
   const mode = document.getElementById('pMode').value;
-  const passVal = mode === 'trojan_ws'
+  const isTLS = mode === 'vless_tls' || mode === 'trojan_tls';
+  const isTrojan = mode === 'trojan_ws' || mode === 'trojan_tls';
+  const passVal = isTrojan
     ? document.getElementById('pTrojanPass').value
     : document.getElementById('pSSHPass').value;
 
@@ -940,14 +978,17 @@ async function saveProfileForm() {
     name: document.getElementById('pName').value,
     mode,
     ssh_host: document.getElementById('pSSHHost').value.trim(),
-    ssh_port: parseInt(document.getElementById('pSSHPort').value) || 80,
+    ssh_port: parseInt(document.getElementById('pSSHPort').value) || (isTLS ? 443 : 80),
     ssh_user: document.getElementById('pSSHUser').value.trim(),
     ssh_pass: passVal,
     uuid: document.getElementById('pUUID').value.trim(),
     ws_host: document.getElementById('pWSHost').value.trim(),
     ws_path: document.getElementById('pWSPath').value.trim() || '/',
+    tls: isTLS,
+    sni: document.getElementById('pSNI').value.trim(),
+    allow_insecure: document.getElementById('pAllowInsecure').checked,
     proxy_host: document.getElementById('pProxyHost').value.trim(),
-    proxy_port: parseInt(document.getElementById('pProxyPort').value) || 80,
+    proxy_port: parseInt(document.getElementById('pProxyPort').value) || (isTLS ? 443 : 80),
     payload: document.getElementById('pPayload').value,
     tcp_nodelay: document.getElementById('pNoDelay').checked
   };
