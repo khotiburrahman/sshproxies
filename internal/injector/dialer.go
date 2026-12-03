@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/tls"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -107,9 +108,10 @@ func DialSSHWithPayload(ctx context.Context, prof config.Profile, timeout time.D
 	}, nil
 }
 
-// DialWebSocketWithPayload membuka koneksi TCP ber-mark 0x162 ke Remote Proxy / Edge CDN,
-// mengirim split payload Blok 1, melakukan drain penuh respons HTTP/1.1 301,
-// lalu menyelesaikan handshake Upgrade: websocket hingga menerima HTTP/1.1 101.
+// DialWebSocketWithPayload membuka koneksi TCP ber-mark 0x162 ke Remote Proxy / Edge CDN.
+// Untuk mode TLS, koneksi dibungkus crypto/tls (SNI + ALPN http/1.1) sebelum WS Upgrade.
+// Untuk mode Non-TLS, mendukung pengiriman split payload Blok 1 dan drain bersih respons HTTP/1.1 301
+// sebelum handshake Upgrade: websocket hingga menerima HTTP/1.1 101 Switching Protocols.
 func DialWebSocketWithPayload(ctx context.Context, prof config.Profile, timeout time.Duration) (*DialResult, error) {
 	serverIP, err := resolveIPv4(ctx, prof.SSHHost)
 	if err != nil {
@@ -142,10 +144,17 @@ func DialWebSocketWithPayload(ctx context.Context, prof config.Profile, timeout 
 		_ = tcpConn.SetNoDelay(prof.TCPNoDelay)
 	}
 
+	isTLS := prof.TLS || strings.HasSuffix(strings.ToLower(strings.TrimSpace(prof.Mode)), "_tls")
+
 	wsHost := strings.TrimSpace(prof.WSHost)
 	if wsHost == "" {
-		wsHost = strings.TrimSpace(prof.SSHHost)
+		if strings.TrimSpace(prof.SNI) != "" {
+			wsHost = strings.TrimSpace(prof.SNI)
+		} else {
+			wsHost = strings.TrimSpace(prof.SSHHost)
+		}
 	}
+
 	wsPath := strings.TrimSpace(prof.WSPath)
 	if wsPath == "" {
 		wsPath = "/"
@@ -153,32 +162,58 @@ func DialWebSocketWithPayload(ctx context.Context, prof config.Profile, timeout 
 		wsPath = "/" + wsPath
 	}
 
-	br := bufio.NewReaderSize(rawConn, 8192)
+	var streamConn net.Conn = rawConn
+
+	if isTLS {
+		sni := strings.TrimSpace(prof.SNI)
+		if sni == "" {
+			sni = wsHost
+		}
+
+		tlsCfg := &tls.Config{
+			ServerName:         sni,
+			InsecureSkipVerify: prof.AllowInsecure,
+			NextProtos:         []string{"http/1.1"},
+			MinVersion:         tls.VersionTLS12,
+		}
+
+		tlsConn := tls.Client(rawConn, tlsCfg)
+		hsCtx, cancel := context.WithTimeout(ctx, timeout)
+		err := tlsConn.HandshakeContext(hsCtx)
+		cancel()
+		if err != nil {
+			rawConn.Close()
+			return nil, fmt.Errorf("[WS-TLS] Handshake TLS gagal ke %s (SNI: %s): %v", targetAddr, sni, err)
+		}
+		streamConn = tlsConn
+	}
+
+	br := bufio.NewReaderSize(streamConn, 8192)
 	var chunks [][]byte
-	if strings.TrimSpace(prof.Payload) != "" {
+	if !isTLS && strings.TrimSpace(prof.Payload) != "" {
 		chunks = BuildPayloadChunks(prof.Payload, prof.SSHHost, prof.SSHPort, wsHost, wsPath)
 	}
 
-	// Tahap 1: Kirim split payload Blok 1 (jika ada) & drain bersih respons HTTP/1.1 301
-	if len(chunks) > 0 {
-		_ = rawConn.SetWriteDeadline(time.Now().Add(timeout))
-		_, err := rawConn.Write(chunks[0])
-		_ = rawConn.SetWriteDeadline(time.Time{})
+	// Tahap 1 (Non-TLS): Kirim split payload Blok 1 (jika ada) & drain bersih respons HTTP/1.1 301
+	if !isTLS && len(chunks) > 0 {
+		_ = streamConn.SetWriteDeadline(time.Now().Add(timeout))
+		_, err := streamConn.Write(chunks[0])
+		_ = streamConn.SetWriteDeadline(time.Time{})
 		if err != nil {
-			rawConn.Close()
+			streamConn.Close()
 			return nil, classifyDialError("Kirim Split Payload Blok 1", targetAddr, err)
 		}
 
-		statusCode, statusLine, drainedBytes, err := drainHTTPResponse(br, rawConn, timeout)
+		statusCode, statusLine, drainedBytes, err := drainHTTPResponse(br, streamConn, timeout)
 		if err != nil {
-			rawConn.Close()
+			streamConn.Close()
 			return nil, err
 		}
 
 		if statusCode == 101 {
 			logger.Log("[WS-INJECTOR] Upgrade 101 langsung tercapai pada Blok 1 (%s)", statusLine)
 			return &DialResult{
-				Conn:     &bufferedConn{Conn: rawConn, r: br},
+				Conn:     &bufferedConn{Conn: streamConn, r: br},
 				ServerIP: serverIP,
 				ProxyIP:  proxyIP,
 			}, nil
@@ -194,7 +229,7 @@ func DialWebSocketWithPayload(ctx context.Context, prof config.Profile, timeout 
 	} else {
 		var keyBytes [16]byte
 		if _, err := rand.Read(keyBytes[:]); err != nil {
-			rawConn.Close()
+			streamConn.Close()
 			return nil, err
 		}
 		secKey := base64.StdEncoding.EncodeToString(keyBytes[:])
@@ -212,26 +247,26 @@ func DialWebSocketWithPayload(ctx context.Context, prof config.Profile, timeout 
 		upgradeReq = []byte(reqStr)
 	}
 
-	_ = rawConn.SetWriteDeadline(time.Now().Add(timeout))
-	_, err = rawConn.Write(upgradeReq)
-	_ = rawConn.SetWriteDeadline(time.Time{})
+	_ = streamConn.SetWriteDeadline(time.Now().Add(timeout))
+	_, err = streamConn.Write(upgradeReq)
+	_ = streamConn.SetWriteDeadline(time.Time{})
 	if err != nil {
-		rawConn.Close()
+		streamConn.Close()
 		return nil, classifyDialError("Kirim Handshake WebSocket", targetAddr, err)
 	}
 
-	statusCode, statusLine, _, err := drainHTTPResponse(br, rawConn, timeout)
+	statusCode, statusLine, _, err := drainHTTPResponse(br, streamConn, timeout)
 	if err != nil {
-		rawConn.Close()
+		streamConn.Close()
 		return nil, err
 	}
 	if statusCode != 101 {
-		rawConn.Close()
+		streamConn.Close()
 		return nil, fmt.Errorf("[WS-INJECTOR] Handshake WebSocket gagal: server membalas '%s' (harus 101 Switching Protocols)", statusLine)
 	}
 
 	return &DialResult{
-		Conn:     &bufferedConn{Conn: rawConn, r: br},
+		Conn:     &bufferedConn{Conn: streamConn, r: br},
 		ServerIP: serverIP,
 		ProxyIP:  proxyIP,
 	}, nil
@@ -321,7 +356,6 @@ func drainHTTPResponse(br *bufio.Reader, conn net.Conn, timeout time.Duration) (
 				return statusCode, statusLine, drained, fmt.Errorf("[WS-INJECTOR] Chunk size tidak valid (%q) pada %s", szLine, statusLine)
 			}
 			if chunkSize == 0 {
-				// Baca trailer sampai baris kosong
 				for {
 					tr, err := br.ReadString('\n')
 					if err != nil {
@@ -338,7 +372,6 @@ func drainHTTPResponse(br *bufio.Reader, conn net.Conn, timeout time.Duration) (
 			if err != nil {
 				return statusCode, statusLine, drained, fmt.Errorf("[WS-INJECTOR] Gagal drain chunk body (%s): %w", statusLine, err)
 			}
-			// Baca CRLF penutup chunk
 			if _, err := br.ReadString('\n'); err != nil {
 				return statusCode, statusLine, drained, err
 			}
