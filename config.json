@@ -2,7 +2,7 @@
   "web_port": 8080,
   "redir_port": 1081,
   "dns_port": 5354,
-  "primary_dns": "https://dns.adguard-dns.com/dns-query",
+  "primary_dns": "https://1.1.1.3/dns-query",
   "secondary_dns": "https://94.140.15.15/dns-query",
   "dns_cache": true,
   "doh_insecure": false,
@@ -13,17 +13,58 @@
   "geosite_update_hours": 24,
   "domain_whitelist": [
     "whatsapp.net",
-    "whatsapp.com"
+    "whatsapp.com",
+    "tiktok.com",
+    "byteoversea.com",
+    "youtube.com"
   ],
   "domain_blacklist": [
     "doubleclick.net",
     "googlesyndication.com",
-    "googleadservices.com"
+    "googleadservices.com",
+    "adservice.google.com"
   ],
-  "ip_rules": [],
+  "ip_rules": [
+    {
+      "ip": "192.168.1.3",
+      "name": "Aku",
+      "blocked": false,
+      "download_kbps": 0,
+      "upload_kbps": 0
+    },
+    {
+      "ip": "192.168.1.5",
+      "name": "Nah",
+      "blocked": false,
+      "download_kbps": 128,
+      "upload_kbps": 128
+    },
+    {
+      "ip": "192.168.1.8",
+      "name": "Mami",
+      "blocked": false,
+      "download_kbps": 100,
+      "upload_kbps": 100
+    },
+    {
+      "ip": "192.168.1.10",
+      "name": "Baki",
+      "blocked": false,
+      "download_kbps": 80,
+      "upload_kbps": 80
+    },
+    {
+      "ip": "192.168.1.6",
+      "name": "Xgody",
+      "blocked": false,
+      "download_kbps": 128,
+      "upload_kbps": 128
+    }
+  ],
   "lan_interface": "br-lan",
   "bypass_ips": [],
   "iptables_script": "/etc/sshproxies/iptables.sh",
+  "auto_start": true,
   "auto_reconnect": true,
   "reconnect_delay": 3,
   "keepalive_sec": 5,
@@ -33,8 +74,8 @@
       "id": "default-1",
       "name": "Server Utama (SSH + HTTP Proxy)",
       "mode": "ssh_http",
-      "ssh_host": "vpn.example.com",
-      "ssh_port": 443,
+      "ssh_host": "host",
+      "ssh_port": 22,
       "ssh_user": "user",
       "ssh_pass": "pass",
       "uuid": "",
@@ -43,9 +84,9 @@
       "tls": false,
       "sni": "",
       "allow_insecure": false,
-      "proxy_host": "127.0.0.1",
-      "proxy_port": 8080,
-      "payload": "CONNECT [host_port] HTTP/1.1[crlf]Host: [host][crlf]Connection: keep-alive[crlf][crlf]",
+      "proxy_host": "proxy",
+      "proxy_port": 8880,
+      "payload": "GET / HTTP/1.1[crlf]Host: google.com[crlf][crlf]PATCH / HTTP/1.1[crlf]Host: [host][crlf]Upgrade: websocket[crlf][crlf][split]HTTP/ 69[crlf]Sec-WebSocket-Key: SGVsbG8sIHdvcmxkIQ==[crlf]Sec-WebSocket-Version: 13[crlf][crlf]",
       "tcp_nodelay": true
     }
   ]
