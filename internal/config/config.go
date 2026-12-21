@@ -35,31 +35,38 @@ type IPRule struct {
 	UploadKBps   int    `json:"upload_kbps"`   // 0 = unlimited
 }
 
+type DefaultIPRule struct {
+	Blocked      bool `json:"blocked"`
+	DownloadKBps int  `json:"download_kbps"` // 0 = unlimited
+	UploadKBps   int  `json:"upload_kbps"`   // 0 = unlimited
+}
+
 type Config struct {
-	WebPort            int       `json:"web_port"`
-	RedirPort          int       `json:"redir_port"`
-	DNSPort            int       `json:"dns_port"`
-	PrimaryDNS         string    `json:"primary_dns"`
-	SecondaryDNS       string    `json:"secondary_dns"`
-	DNSCache           bool      `json:"dns_cache"`
-	DoHInsecure        bool      `json:"doh_insecure"`
-	GeositeEnabled     bool      `json:"geosite_enabled"`
-	GeositeURL         string    `json:"geosite_url"`
-	GeositePath        string    `json:"geosite_path"`
-	GeositeCategory    string    `json:"geosite_category"`
-	GeositeUpdateHours int       `json:"geosite_update_hours"`
-	DomainWhitelist    []string  `json:"domain_whitelist"`
-	DomainBlacklist    []string  `json:"domain_blacklist"`
-	IPRules            []IPRule  `json:"ip_rules"`
-	LanInterface       string    `json:"lan_interface"`
-	BypassIPs          []string  `json:"bypass_ips"`
-	IptablesScript     string    `json:"iptables_script"`
-	AutoStart          *bool     `json:"auto_start,omitempty"`
-	AutoReconnect      bool      `json:"auto_reconnect"`
-	ReconnectDelay     int       `json:"reconnect_delay"`
-	KeepaliveSec       int       `json:"keepalive_sec"`
-	ActiveProfile      string    `json:"active_profile"`
-	Profiles           []Profile `json:"profiles"`
+	WebPort            int           `json:"web_port"`
+	RedirPort          int           `json:"redir_port"`
+	DNSPort            int           `json:"dns_port"`
+	PrimaryDNS         string        `json:"primary_dns"`
+	SecondaryDNS       string        `json:"secondary_dns"`
+	DNSCache           bool          `json:"dns_cache"`
+	DoHInsecure        bool          `json:"doh_insecure"`
+	GeositeEnabled     bool          `json:"geosite_enabled"`
+	GeositeURL         string        `json:"geosite_url"`
+	GeositePath        string        `json:"geosite_path"`
+	GeositeCategory    string        `json:"geosite_category"`
+	GeositeUpdateHours int           `json:"geosite_update_hours"`
+	DomainWhitelist    []string      `json:"domain_whitelist"`
+	DomainBlacklist    []string      `json:"domain_blacklist"`
+	IPRules            []IPRule      `json:"ip_rules"`
+	DefaultIPRule      DefaultIPRule `json:"default_ip_rule"`
+	LanInterface       string        `json:"lan_interface"`
+	BypassIPs          []string      `json:"bypass_ips"`
+	IptablesScript     string        `json:"iptables_script"`
+	AutoStart          *bool         `json:"auto_start,omitempty"`
+	AutoReconnect      bool          `json:"auto_reconnect"`
+	ReconnectDelay     int           `json:"reconnect_delay"`
+	KeepaliveSec       int           `json:"keepalive_sec"`
+	ActiveProfile      string        `json:"active_profile"`
+	Profiles           []Profile     `json:"profiles"`
 }
 
 func (c Config) IsAutoStart() bool {
@@ -123,6 +130,7 @@ func defaultConfig() Config {
 		DomainWhitelist:    []string{},
 		DomainBlacklist:    []string{"doubleclick.net", "googlesyndication.com"},
 		IPRules:            []IPRule{},
+		DefaultIPRule:      DefaultIPRule{},
 		LanInterface:       "br-lan",
 		BypassIPs:          []string{},
 		IptablesScript:     "/etc/sshproxies/iptables.sh",
@@ -218,6 +226,12 @@ func (m *Manager) Save(newCfg Config) error {
 	}
 	if newCfg.IPRules == nil {
 		newCfg.IPRules = []IPRule{}
+	}
+	if newCfg.DefaultIPRule.DownloadKBps < 0 {
+		newCfg.DefaultIPRule.DownloadKBps = 0
+	}
+	if newCfg.DefaultIPRule.UploadKBps < 0 {
+		newCfg.DefaultIPRule.UploadKBps = 0
 	}
 	if newCfg.BypassIPs == nil {
 		newCfg.BypassIPs = []string{}
