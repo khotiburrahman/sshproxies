@@ -32,6 +32,19 @@ func blockedList(cfg config.Config) string {
 	return strings.Join(blocked, ",")
 }
 
+func flushConntrackForBlocked(cfg config.Config) {
+	if _, err := exec.LookPath("conntrack"); err != nil {
+		return
+	}
+	for _, r := range cfg.IPRules {
+		ip := strings.TrimSpace(r.IP)
+		if r.Blocked && ip != "" {
+			_ = exec.Command("conntrack", "-D", "-s", ip).Run()
+			_ = exec.Command("conntrack", "-D", "-d", ip).Run()
+		}
+	}
+}
+
 func (m *Manager) Apply(cfg config.Config, sshIP, proxyIP string) {
 	if cfg.IptablesScript == "" {
 		return
@@ -63,6 +76,7 @@ func (m *Manager) Apply(cfg config.Config, sshIP, proxyIP string) {
 		logger.Log("[IPTABLES] Gagal menerapkan aturan: %v | %s", err, strings.TrimSpace(string(out)))
 		return
 	}
+	flushConntrackForBlocked(cfg)
 	logger.Log("[IPTABLES] Transparent proxy aktif (Redir:%d, DNS:%d, Bypass:%s, Block:%s)", cfg.RedirPort, cfg.DNSPort, bypass, blocked)
 }
 
@@ -90,6 +104,7 @@ func (m *Manager) ApplyBlockedIPs(cfg config.Config) {
 		logger.Log("[IPTABLES] Gagal memperbarui block IP: %v | %s", err, strings.TrimSpace(string(out)))
 		return
 	}
+	flushConntrackForBlocked(cfg)
 	if blocked != "" {
 		logger.Log("[IPTABLES] Daftar block IP diperbarui: %s", blocked)
 	}
