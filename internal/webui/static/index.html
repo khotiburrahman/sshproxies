@@ -363,7 +363,7 @@
     padding: 11px;
     height: 290px;
     overflow-y: auto;
-    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
     font-size: 0.77rem;
     line-height: 1.5;
     white-space: pre-wrap;
@@ -597,6 +597,37 @@
 
   <!-- TAB 3: KONTROL IP REAL-TIME -->
   <div id="tab-clients" class="hidden">
+    <div class="card">
+      <div class="card-header">
+        <h3 class="card-title">Aturan Default (User Tidak Ada di Daftar)</h3>
+      </div>
+      <p class="card-sub">
+        Berlaku otomatis untuk <b>setiap IP yang belum terdaftar</b> di daftar aturan di bawah, sehingga tidak ada user yang lolos dari penyaringan. Isi <code>0</code> untuk Unlimited.
+      </p>
+
+      <div class="row">
+        <div>
+          <label>Limit Download Default (KB/s)</label>
+          <input id="defDL" type="number" min="0" value="0" oninput="updateDefaultSpeedHint()">
+          <div class="hint" id="hintDefDL">0 = Unlimited</div>
+        </div>
+        <div>
+          <label>Limit Upload Default (KB/s)</label>
+          <input id="defUL" type="number" min="0" value="0" oninput="updateDefaultSpeedHint()">
+          <div class="hint" id="hintDefUL">0 = Unlimited</div>
+        </div>
+      </div>
+
+      <div class="check-row danger-box">
+        <input id="defBlocked" type="checkbox" onchange="toggleDefaultBlockInputs()">
+        <label for="defBlocked">Blokir Semua User yang Tidak Terdaftar (Whitelist Mode)</label>
+      </div>
+
+      <div class="btn-group">
+        <button class="btn-primary" onclick="saveDefaultIPRule()">Simpan Aturan Default Real-Time</button>
+      </div>
+    </div>
+
     <div class="card" id="ipEditorCard">
       <div class="card-header">
         <h3 class="card-title" id="ipEditorTitle">Tambah / Atur Limit &amp; Block IP Internal</h3>
@@ -851,7 +882,9 @@ async function fetchConfig() {
   const res = await fetch('/api/config');
   cfg = await res.json();
   if (!cfg.ip_rules) cfg.ip_rules = [];
+  if (!cfg.default_ip_rule) cfg.default_ip_rule = { blocked: false, download_kbps: 0, upload_kbps: 0 };
   renderProfiles();
+  renderDefaultIPRule();
   renderIPRules();
   renderDomainFilter();
   renderNetwork();
@@ -1001,6 +1034,40 @@ async function switchActiveProfile() {
   cfg.active_profile = document.getElementById('activeProfileSelect').value;
   await pushConfig();
   showToast('Profil aktif diganti.');
+}
+
+/* --- DEFAULT IP RULE --- */
+function updateDefaultSpeedHint() {
+  const dl = parseInt(document.getElementById('defDL').value) || 0;
+  const ul = parseInt(document.getElementById('defUL').value) || 0;
+  document.getElementById('hintDefDL').textContent = dl > 0 ? `≈ ${(dl * 8 / 1000).toFixed(2)} Mbps (Per IP tidak terdaftar)` : '0 = Unlimited';
+  document.getElementById('hintDefUL').textContent = ul > 0 ? `≈ ${(ul * 8 / 1000).toFixed(2)} Mbps (Per IP tidak terdaftar)` : '0 = Unlimited';
+}
+
+function toggleDefaultBlockInputs() {
+  const blocked = document.getElementById('defBlocked').checked;
+  document.getElementById('defDL').disabled = blocked;
+  document.getElementById('defUL').disabled = blocked;
+}
+
+function renderDefaultIPRule() {
+  const def = cfg.default_ip_rule || { blocked: false, download_kbps: 0, upload_kbps: 0 };
+  document.getElementById('defDL').value = def.download_kbps || 0;
+  document.getElementById('defUL').value = def.upload_kbps || 0;
+  document.getElementById('defBlocked').checked = !!def.blocked;
+  toggleDefaultBlockInputs();
+  updateDefaultSpeedHint();
+}
+
+async function saveDefaultIPRule() {
+  cfg.default_ip_rule = {
+    download_kbps: Math.max(0, parseInt(document.getElementById('defDL').value) || 0),
+    upload_kbps: Math.max(0, parseInt(document.getElementById('defUL').value) || 0),
+    blocked: document.getElementById('defBlocked').checked
+  };
+  await pushConfig();
+  fetchClients();
+  showToast('Aturan default IP tidak terdaftar diterapkan real-time!');
 }
 
 /* --- IP RULES & CLIENTS --- */
