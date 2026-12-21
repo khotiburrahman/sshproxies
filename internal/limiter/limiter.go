@@ -145,9 +145,22 @@ func NewManager(cfgMgr *config.Manager) *Manager {
 	return m
 }
 
+func resolveRule(ip string, ruleMap map[string]config.IPRule, def config.DefaultIPRule) config.IPRule {
+	if r, ok := ruleMap[ip]; ok {
+		return r
+	}
+	return config.IPRule{
+		IP:           ip,
+		Blocked:      def.Blocked,
+		DownloadKBps: def.DownloadKBps,
+		UploadKBps:   def.UploadKBps,
+	}
+}
+
 // SyncRules memperbarui aturan limit & block secara real-time tanpa restart
 func (m *Manager) SyncRules() {
 	cfg := m.cfgMgr.Get()
+	defRule := cfg.DefaultIPRule
 	ruleMap := make(map[string]config.IPRule, len(cfg.IPRules))
 	for _, r := range cfg.IPRules {
 		if r.IP != "" {
@@ -177,15 +190,23 @@ func (m *Manager) SyncRules() {
 			for c := range ent.activeConns {
 				_ = c.Close()
 			}
+			clear(ent.activeConns)
 		}
 	}
 
-	// Reset limit/block untuk IP yang dihapus dari daftar aturan
+	// Terapkan aturan default (limit / block) untuk IP yang tidak ada di daftar aturan
 	for ip, ent := range m.entries {
 		if _, exists := ruleMap[ip]; !exists {
-			ent.blocked = false
-			ent.dlBucket.SetKBps(0)
-			ent.ulBucket.SetKBps(0)
+			ent.blocked = defRule.Blocked
+			ent.dlBucket.SetKBps(defRule.DownloadKBps)
+			ent.ulBucket.SetKBps(defRule.UploadKBps)
+
+			if ent.blocked {
+				for c := range ent.activeConns {
+					_ = c.Close()
+				}
+				clear(ent.activeConns)
+			}
 		}
 	}
 }
@@ -206,11 +227,22 @@ func (m *Manager) getOrCreate(ip string) *ipEntry {
 		return ent
 	}
 
+	cfg := m.cfgMgr.Get()
 	var rule config.IPRule
-	for _, r := range m.cfgMgr.Get().IPRules {
+	found := false
+	for _, r := range cfg.IPRules {
 		if r.IP == ip {
 			rule = r
+			found = true
 			break
+		}
+	}
+	if !found {
+		rule = config.IPRule{
+			IP:           ip,
+			Blocked:      cfg.DefaultIPRule.Blocked,
+			DownloadKBps: cfg.DefaultIPRule.DownloadKBps,
+			UploadKBps:   cfg.DefaultIPRule.UploadKBps,
 		}
 	}
 
@@ -311,6 +343,7 @@ func (m *Manager) CopyWithLimit(ctx context.Context, dst io.Writer, src io.Reade
 
 func (m *Manager) GetClientStats() []ClientStat {
 	cfg := m.cfgMgr.Get()
+	defRule := cfg.DefaultIPRule
 	ruleMap := make(map[string]config.IPRule, len(cfg.IPRules))
 	for _, r := range cfg.IPRules {
 		ruleMap[r.IP] = r
@@ -324,7 +357,7 @@ func (m *Manager) GetClientStats() []ClientStat {
 
 	for ip, ent := range m.entries {
 		seen[ip] = true
-		r := ruleMap[ip]
+		r := resolveRule(ip, ruleMap, defRule)
 		stats = append(stats, ClientStat{
 			IP:           ip,
 			Name:         r.Name,
