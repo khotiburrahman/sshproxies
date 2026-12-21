@@ -3,6 +3,15 @@
 CONF="${CONF:-/etc/sshproxies/config.json}"
 ACTION="${1:-start}"
 
+# ---------- Argumen opsional dari Go manager ----------
+ARG_REDIR="$2"
+ARG_DNS="$3"
+ARG_IFACE="$4"
+ARG_SSH="$5"
+ARG_PROXY="$6"
+ARG_BYPASS="$7"
+ARG_BLOCKED="$8"
+
 # ---------- Defaults (fallback bila config tak terbaca) ----------
 REDIR_PORT=1080
 DNS_PORT=5353
@@ -44,8 +53,21 @@ load_config() {
         done
     fi
 
-    BYPASS_IPS=$(jsonfilter  -i "$CONF" -e '@.bypass_ips[*]'  2>/dev/null | tr '\n' ',' | sed 's/,$//')
-    BLOCKED_IPS=$(jsonfilter -i "$CONF" -e '@.blocked_ips[*]' 2>/dev/null | tr '\n' ',' | sed 's/,$//')
+    BYPASS_IPS=$(jsonfilter -i "$CONF" -e '@.bypass_ips[*]' 2>/dev/null | tr '\n' ',' | sed 's/,$//')
+
+    # Ambil IP yang diblokir dari ip_rules[*].blocked == true (dan fallback argumen dari Go)
+    BLOCKED_IPS=$(jsonfilter -i "$CONF" -e '@.ip_rules[@.blocked=true].ip' 2>/dev/null | tr '\n' ',' | sed 's/,$//')
+    if [ -z "$BLOCKED_IPS" ]; then
+        BLOCKED_IPS=$(jsonfilter -i "$CONF" -e '@.blocked_ips[*]' 2>/dev/null | tr '\n' ',' | sed 's/,$//')
+    fi
+
+    [ -n "$ARG_REDIR" ]   && REDIR_PORT="$ARG_REDIR"
+    [ -n "$ARG_DNS" ]     && DNS_PORT="$ARG_DNS"
+    [ -n "$ARG_IFACE" ]   && LAN_IFACE="$ARG_IFACE"
+    [ -n "$ARG_SSH" ]     && SSH_IP="$ARG_SSH"
+    [ -n "$ARG_PROXY" ]   && PROXY_IP="$ARG_PROXY"
+    [ -n "$ARG_BYPASS" ]  && BYPASS_IPS="$ARG_BYPASS"
+    [ -n "$ARG_BLOCKED" ] && BLOCKED_IPS="$ARG_BLOCKED"
 
     log "redir=$REDIR_PORT dns=$DNS_PORT iface=$LAN_IFACE ssh=$SSH_IP proxy=$PROXY_IP bypass=[$BYPASS_IPS] block=[$BLOCKED_IPS]"
 }
@@ -92,7 +114,7 @@ stop_block_rules() {
 }
 
 # =========================================================
-# Block klien tertentu
+# Block klien tertentu + hapus koneksi aktif (conntrack)
 # =========================================================
 apply_block_rules() {
     stop_block_rules
@@ -107,6 +129,10 @@ apply_block_rules() {
         if [ -n "$ip" ]; then
             iptables -A "$BLOCK_CHAIN" -s "$ip" -j DROP
             iptables -A "$BLOCK_CHAIN" -d "$ip" -j DROP
+            if command -v conntrack >/dev/null 2>&1; then
+                conntrack -D -s "$ip" >/dev/null 2>&1 || true
+                conntrack -D -d "$ip" >/dev/null 2>&1 || true
+            fi
             has_ip=1
         fi
     done
