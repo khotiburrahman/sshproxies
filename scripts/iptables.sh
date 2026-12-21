@@ -153,6 +153,7 @@ start_nat_rules() {
     [ -n "$SSH_IP" ]   && iptables -t nat -A "$NAT_CHAIN" -d "$SSH_IP"   -j RETURN
     [ -n "$PROXY_IP" ] && iptables -t nat -A "$NAT_CHAIN" -d "$PROXY_IP" -j RETURN
     iptables -t nat -A "$NAT_CHAIN" -d 127.0.0.0/8 -j RETURN
+    iptables -t nat -A "$NAT_CHAIN" -s 192.168.1.6 -p udp --dport 123 -j REDIRECT --to-ports 123
 
     if [ -n "$BYPASS_IPS" ]; then
         local old_ifs ip
