@@ -44,7 +44,7 @@ start_service() {
     mkdir -p /etc/sshproxies
     [ -f "$SCRIPT" ] && chmod +x "$SCRIPT"
 
-    enable_ntp_server
+  #  enable_ntp_server
     ntp_redirect_start
 
     procd_open_instance
